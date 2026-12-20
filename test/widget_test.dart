@@ -11,6 +11,7 @@ import 'package:life_roi/screens/swap_timer_screen.dart';
 import 'package:life_roi/screens/timeline_screen.dart';
 import 'package:life_roi/screens/weekly_digest_screen.dart';
 import 'package:life_roi/services/activity_suggestions_service.dart';
+import 'package:life_roi/services/app_update_service.dart';
 import 'package:life_roi/services/calendar_service.dart';
 import 'package:life_roi/services/duo_service.dart';
 import 'package:life_roi/services/gamification_service.dart';
@@ -662,5 +663,12 @@ void main() {
     );
     expect(extra.error, isNotNull);
     expect(extra.circle.length, 5);
+  });
+
+  test('AppUpdateService.isVersionNewer compares semantic versions accurately', () {
+    expect(AppUpdateService.isVersionNewer('1.0.5', '1.0.0'), isTrue);
+    expect(AppUpdateService.isVersionNewer('v1.1.0', '1.0.9'), isTrue);
+    expect(AppUpdateService.isVersionNewer('1.0.0', '1.0.0'), isFalse);
+    expect(AppUpdateService.isVersionNewer('1.0.0', '1.0.2'), isFalse);
   });
 }

@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/life_bucket.dart';
 import '../providers/life_roi_provider.dart';
 import '../services/api_gateway_client.dart';
+import '../services/app_update_service.dart';
 import '../services/auth_service.dart';
 import '../services/calendar_service.dart';
 import '../services/firestore_sync_service.dart';
@@ -569,6 +570,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ),
         const SizedBox(height: 20),
         const Text(
+          'App Updates (GitHub Releases)',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+        ),
+        const SizedBox(height: 8),
+        Card(
+          child: ListTile(
+            leading: const Icon(Icons.system_update_rounded, color: Color(0xFF22F3A8)),
+            title: const Text('Check for App Updates'),
+            subtitle: const Text('Auto-built from ashok1599/LifeROI'),
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _checkForAppUpdate(context),
+          ),
+        ),
+        const SizedBox(height: 20),
+        const Text(
           'Ask My Week (AI)',
           style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
         ),
@@ -693,6 +709,98 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         ),
       ],
+    );
+  }
+
+  Future<void> _checkForAppUpdate(BuildContext context) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Checking GitHub Releases for updates…')),
+    );
+    final res = await AppUpdateService.instance.checkForUpdate();
+    if (!context.mounted) return;
+    messenger.hideCurrentSnackBar();
+
+    if (res.error != null) {
+      messenger.showSnackBar(SnackBar(content: Text(res.error!)));
+      return;
+    }
+
+    final release = res.availableRelease;
+    if (release == null) {
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('You are on the latest version (v${res.installedVersion}).'),
+        ),
+      );
+      return;
+    }
+
+    showDialog<void>(
+      context: context,
+      builder: (ctx) {
+        var downloading = false;
+        var progress = 0.0;
+        return StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Text('Update Available: v${release.version}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Installed: v${res.installedVersion} → New: v${release.version} (${release.formattedSizeMb} MB)',
+                  style: const TextStyle(fontSize: 13),
+                ),
+                if (downloading) ...[
+                  const SizedBox(height: 16),
+                  LinearProgressIndicator(value: progress > 0 ? progress : null),
+                  const SizedBox(height: 6),
+                  Text(
+                    'Downloading ${(progress * 100).round()}%…',
+                    style: const TextStyle(fontSize: 12, color: Colors.white70),
+                  ),
+                ],
+              ],
+            ),
+            actions: [
+              if (!downloading)
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Later'),
+                ),
+              FilledButton(
+                onPressed: downloading
+                    ? null
+                    : () async {
+                        setDialogState(() => downloading = true);
+                        final ok = await AppUpdateService.instance
+                            .downloadAndInstall(
+                          release,
+                          onProgress: (p) {
+                            if (ctx.mounted) {
+                              setDialogState(() => progress = p);
+                            }
+                          },
+                        );
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        if (!ok) {
+                          messenger.showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                'Could not launch installer. Allow "Install unknown apps" for LifeROI.',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                child: Text(downloading ? 'Downloading…' : 'Update Now'),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 
