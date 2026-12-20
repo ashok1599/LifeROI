@@ -79,8 +79,10 @@ class LoyaltyProvider extends ChangeNotifier {
     }
   }
 
+  bool verifyOwnerPin(String pin) => pin.trim() == _ownerPin;
+
   bool unlockWithPin(String pin) {
-    if (pin.trim() == _ownerPin) {
+    if (verifyOwnerPin(pin)) {
       _isCashierLocked = false;
       notifyListeners();
       return true;

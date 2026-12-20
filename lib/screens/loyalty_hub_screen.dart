@@ -1207,15 +1207,12 @@ class _SettingsTab extends StatelessWidget {
                 leading: const Icon(Icons.delete_outline_rounded,
                     color: Colors.redAccent),
                 title: const Text('Clear Local Data'),
-                subtitle: const Text('Removes all venues, cards, and campaigns'),
-                onTap: () async {
-                  await provider.clearAllData();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Local data cleared')),
-                    );
-                  }
-                },
+                subtitle: Text(
+                  provider.hasOwnerPin
+                      ? 'Owner PIN required · Removes all venues & cards'
+                      : 'Removes all venues, cards, and campaigns',
+                ),
+                onTap: () => _confirmAndClearData(context, provider),
               ),
             ],
           ),
@@ -1261,6 +1258,67 @@ class _SettingsTab extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _confirmAndClearData(
+    BuildContext context,
+    LoyaltyProvider provider,
+  ) async {
+    final pinCtrl = TextEditingController();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Clear Local Data?'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'This permanently removes all local venues, stamp cards, and campaigns.',
+              style: TextStyle(fontSize: 13),
+            ),
+            if (provider.hasOwnerPin) ...[
+              const SizedBox(height: 12),
+              TextField(
+                controller: pinCtrl,
+                keyboardType: TextInputType.number,
+                obscureText: true,
+                maxLength: 4,
+                decoration: const InputDecoration(
+                  labelText: 'Enter 4-digit Owner PIN',
+                ),
+              ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Clear All'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+    if (provider.hasOwnerPin && !provider.verifyOwnerPin(pinCtrl.text)) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Incorrect Owner PIN')),
+        );
+      }
+      return;
+    }
+    await provider.clearAllData();
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Local data cleared')),
+      );
+    }
   }
 
   Future<void> _showSetPinDialog(
