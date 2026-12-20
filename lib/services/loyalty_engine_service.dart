@@ -61,16 +61,33 @@ class LoyaltyEngineService {
     );
   }
 
-  Future<List<CustomerLoyaltyCard>> loadCards() async {
+  Future<List<CustomerLoyaltyCard>> loadCards({DateTime? now}) async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_cardsKey);
     if (raw == null || raw.isEmpty) return const [];
     try {
+      final ref = now ?? DateTime.now();
       final list = jsonDecode(raw) as List<dynamic>;
-      return list
+      final parsed = list
           .whereType<Map<String, dynamic>>()
           .map(CustomerLoyaltyCard.fromJson)
           .toList();
+      var resetAny = false;
+      final normalized = parsed.map((c) {
+        if (c.stampsCount > 0 && c.isCycleExpired(ref)) {
+          resetAny = true;
+          return c.copyWith(
+            stampsCount: 0,
+            cycleStartedAt: ref,
+            clearActiveOffer: c.isStampReward,
+          );
+        }
+        return c;
+      }).toList();
+      if (resetAny) {
+        await saveCards(normalized);
+      }
+      return normalized;
     } catch (_) {
       return const [];
     }
@@ -308,7 +325,7 @@ class LoyaltyEngineService {
     }
 
     final ts = now ?? DateTime.now();
-    final cards = await loadCards();
+    final cards = await loadCards(now: ts);
     final idx = cards.indexWhere(
       (c) =>
           c.venueId == venue.id &&
@@ -328,6 +345,7 @@ class LoyaltyEngineService {
         customerName: customerName.trim().isEmpty ? 'Guest' : customerName.trim(),
         stampsCount: stamps,
         totalVisits: 1,
+        cycleStartedAt: ts,
         lastVisitAt: ts,
         activeRedeemCode: unlocked ? _randomCode('RWD', length: 4) : null,
         activeOfferLabel: unlocked ? venue.rewardTitle : null,
@@ -336,20 +354,26 @@ class LoyaltyEngineService {
       await saveCards([updated, ...cards]);
     } else {
       final existing = cards[idx];
-      final nextStamps = existing.stampsCount + 1;
+      final expired = existing.isCycleExpired(ts);
+      final nextStamps = expired ? 1 : existing.stampsCount + 1;
+      final nextCycleStart =
+          (expired || existing.stampsCount == 0) ? ts : existing.cycleStartedAt;
       final unlocked = nextStamps >= venue.stampsRequired;
       updated = existing.copyWith(
         stampsCount: nextStamps,
         totalVisits: existing.totalVisits + 1,
+        cycleStartedAt: nextCycleStart,
         lastVisitAt: ts,
-        activeRedeemCode: unlocked && !existing.hasActiveOffer
+        clearActiveOffer: expired && existing.isStampReward,
+        activeRedeemCode: unlocked && (expired || !existing.hasActiveOffer)
             ? _randomCode('RWD', length: 4)
             : existing.activeRedeemCode,
-        activeOfferLabel: unlocked && !existing.hasActiveOffer
+        activeOfferLabel: unlocked && (expired || !existing.hasActiveOffer)
             ? venue.rewardTitle
             : existing.activeOfferLabel,
-        isStampReward:
-            unlocked && !existing.hasActiveOffer ? true : existing.isStampReward,
+        isStampReward: unlocked && (expired || !existing.hasActiveOffer)
+            ? true
+            : existing.isStampReward,
       );
       final nextCards = List<CustomerLoyaltyCard>.from(cards)..[idx] = updated;
       await saveCards(nextCards);

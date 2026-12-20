@@ -159,6 +159,7 @@ exports.whatsappWebhook = onRequest(async (req, res) => {
 
     let nextStamps = 1;
     let totalVisits = 1;
+    let cycleStartedAt = nowIso;
     let activeRedeemCode = null;
     let activeOfferLabel = null;
     let isStampReward = false;
@@ -166,12 +167,23 @@ exports.whatsappWebhook = onRequest(async (req, res) => {
 
     if (cardSnap.exists) {
       const existing = cardSnap.data();
-      nextStamps = Number(existing.stampsCount || 0) + 1;
+      const prevCycleStart = new Date(existing.cycleStartedAt || existing.lastVisitAt || nowIso);
+      const cycleExpiry = new Date(prevCycleStart);
+      cycleExpiry.setMonth(cycleExpiry.getMonth() + 3);
+      const cycleExpired = new Date() >= cycleExpiry;
+
+      nextStamps = cycleExpired ? 1 : Number(existing.stampsCount || 0) + 1;
       totalVisits = Number(existing.totalVisits || 0) + 1;
+      cycleStartedAt =
+        cycleExpired || Number(existing.stampsCount || 0) === 0
+          ? nowIso
+          : prevCycleStart.toISOString();
       redeemedCount = Number(existing.redeemedCount || 0);
-      activeRedeemCode = existing.activeRedeemCode || null;
-      activeOfferLabel = existing.activeOfferLabel || null;
-      isStampReward = Boolean(existing.isStampReward);
+      if (!(cycleExpired && existing.isStampReward)) {
+        activeRedeemCode = existing.activeRedeemCode || null;
+        activeOfferLabel = existing.activeOfferLabel || null;
+        isStampReward = Boolean(existing.isStampReward);
+      }
     }
 
     if (nextStamps >= stampsRequired && !activeRedeemCode) {
@@ -190,6 +202,7 @@ exports.whatsappWebhook = onRequest(async (req, res) => {
         customerName,
         stampsCount: nextStamps,
         totalVisits,
+        cycleStartedAt,
         lastVisitAt: nowIso,
         ...(activeRedeemCode ? { activeRedeemCode } : {}),
         ...(activeOfferLabel ? { activeOfferLabel } : {}),

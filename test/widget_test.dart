@@ -153,4 +153,38 @@ void main() {
     expect(provider.unlockWithPin('1234'), isTrue);
     expect(provider.isCashierLocked, isFalse);
   });
+
+  test('LoyaltyEngineService resets stamps after 3 months from 1st scan',
+      () async {
+    final venue = await LoyaltyEngineService.instance.createVenue(
+      name: 'Cycle Cafe',
+      category: 'Café',
+      stampsRequired: 5,
+      rewardTitle: 'Free Coffee',
+    );
+    final scan1 = DateTime(2026, 1, 10, 10, 0);
+    await LoyaltyEngineService.instance.checkInByCode(
+      venueCode: venue.code,
+      customerPhone: '9888888888',
+      customerName: 'Neha',
+      now: scan1,
+    );
+    await LoyaltyEngineService.instance.checkInByCode(
+      venueCode: venue.code,
+      customerPhone: '9888888888',
+      customerName: 'Neha',
+      now: DateTime(2026, 2, 15, 10, 0),
+    );
+
+    // 3 months later (Apr 10), stamps reset to 1 on new scan while totalVisits increments.
+    final after3Months = await LoyaltyEngineService.instance.checkInByCode(
+      venueCode: venue.code,
+      customerPhone: '9888888888',
+      customerName: 'Neha',
+      now: DateTime(2026, 4, 10, 10, 0),
+    );
+    expect(after3Months.card!.stampsCount, 1);
+    expect(after3Months.card!.totalVisits, 3);
+    expect(after3Months.card!.cycleStartedAt, DateTime(2026, 4, 10, 10, 0));
+  });
 }
