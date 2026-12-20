@@ -1,0 +1,62 @@
+name: life_roi
+description: "LifeROI — Passive personal time auditor turning real-world movement into clarity on habits, energy, and life ROI."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  # State management & utilities
+  provider: ^6.1.2
+  intl: ^0.19.0
+  uuid: ^4.4.2
+  http: ^1.2.2
+  shared_preferences: ^2.3.2
+
+  # Local Privacy-First SQLite Database
+  sqflite: ^2.3.3+1
+  path: ^1.9.0
+  path_provider: ^2.1.4
+
+  # Background Location & Motion
+  geolocator: ^12.0.0
+  flutter_background_service: ^5.0.10
+  permission_handler: ^11.3.1
+
+  # Reverse Geocoding & Optional OSM Map View
+  geocoding: ^3.0.0
+  flutter_map: ^7.0.2
+  latlong2: ^0.9.1
+
+  # Read-Only Local Calendar Fusion
+  device_calendar: ^4.3.3
+
+  # 1-Tap Mood Check-In Notifications
+  flutter_local_notifications: ^17.2.2
+
+  # AI Insights ("Ask My Week") - Coordinate-Stripped Gemini SDK
+  google_generative_ai: ^0.4.6
+
+  # Shareable Weekly Digest Card
+  share_plus: ^10.0.2
+
+  # Firebase (Spark Plan: Auth + Cloud Firestore)
+  firebase_core: ^3.6.0
+  firebase_auth: ^5.3.1
+  cloud_firestore: ^5.4.4
+  google_sign_in: ^6.2.1
+  local_auth: ^2.3.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/liferoi_logo.png

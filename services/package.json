@@ -1,0 +1,23 @@
+{
+  "name": "life-roi-microservices",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "shared",
+    "api-gateway",
+    "location-service",
+    "analytics-service",
+    "insights-service",
+    "workflows-service",
+    "mcp-server"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "dev:location": "npm --workspace=location-service run dev",
+    "dev:analytics": "npm --workspace=analytics-service run dev",
+    "dev:insights": "npm --workspace=insights-service run dev",
+    "dev:workflows": "npm --workspace=workflows-service run dev",
+    "dev:gateway": "npm --workspace=api-gateway run dev"
+  }
+}

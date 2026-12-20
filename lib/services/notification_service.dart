@@ -1,0 +1,214 @@
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/mood_rating.dart';
+import '../models/stay_point.dart';
+import 'database_service.dart';
+
+/// Handles low-friction 1-tap mood check-in notifications when leaving notable
+/// non-home stays (>45 mins).
+class NotificationService {
+  NotificationService._();
+  static final NotificationService instance = NotificationService._();
+
+  static const String _channelId = 'liferoi_mood_checkin';
+  static const String _channelName = 'Mood Check-Ins';
+  static const String _channelDesc =
+      'Low-friction 1-tap energy check-ins after notable stays';
+  static const String _nudgeChannelId = 'liferoi_reclaim_nudge';
+  static const String _nudgeChannelName = 'Time Reclaim Nudges';
+  static const String _nudgeChannelDesc =
+      'Gentle suggestions to replace long idle home stays';
+  static const String _dailyCheckInPref = 'daily_checkin_reminders_enabled';
+  static const int _dailyReminderId = 9001;
+
+  final Set<String> _nudgedStayIds = {};
+
+  final FlutterLocalNotificationsPlugin _plugin =
+      FlutterLocalNotificationsPlugin();
+
+  bool _initialized = false;
+
+  Future<void> initialize() async {
+    if (_initialized) return;
+
+    const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+    const darwinInit = DarwinInitializationSettings(
+      requestAlertPermission: true,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
+    );
+
+    await _plugin.initialize(
+      const InitializationSettings(android: androidInit, iOS: darwinInit),
+      onDidReceiveNotificationResponse: _onNotificationAction,
+    );
+
+    final androidPlugin = _plugin.resolvePlatformSpecificImplementation<
+        AndroidFlutterLocalNotificationsPlugin>();
+    if (androidPlugin != null) {
+      await androidPlugin.createNotificationChannel(
+        const AndroidNotificationChannel(
+          'liferoi_tracking',
+          'Background Location Tracking',
+          description: 'Passively auditing stay points & transit on-device.',
+          importance: Importance.low,
+        ),
+      );
+    }
+
+    _initialized = true;
+  }
+
+  Future<void> requestPermissions() async {
+    await _plugin
+        .resolvePlatformSpecificImplementation<
+            AndroidFlutterLocalNotificationsPlugin>()
+        ?.requestNotificationsPermission();
+  }
+
+  /// Sends a 1-tap notification with [Energized], [Neutral], [Drained] actions.
+  Future<void> sendMoodCheckIn(StayPoint stay) async {
+    await initialize();
+    if (!stay.isNotableNonHome) return;
+
+    final androidDetails = AndroidNotificationDetails(
+      _channelId,
+      _channelName,
+      channelDescription: _channelDesc,
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+      actions: <AndroidNotificationAction>[
+        AndroidNotificationAction(
+          'mood_${MoodRating.energized.name}',
+          '⚡ Energized',
+          showsUserInterface: false,
+          cancelNotification: true,
+        ),
+        AndroidNotificationAction(
+          'mood_${MoodRating.neutral.name}',
+          '😐 Neutral',
+          showsUserInterface: false,
+          cancelNotification: true,
+        ),
+        AndroidNotificationAction(
+          'mood_${MoodRating.drained.name}',
+          '🪫 Drained',
+          showsUserInterface: false,
+          cancelNotification: true,
+        ),
+      ],
+    );
+
+    const iosDetails = DarwinNotificationDetails();
+
+    await _plugin.show(
+      stay.id.hashCode,
+      'How did ${stay.effectiveLabel} feel?',
+      'You spent ${stay.durationMinutes} mins there. Tap to log your energy.',
+      NotificationDetails(android: androidDetails, iOS: iosDetails),
+      payload: stay.id,
+    );
+  }
+
+  /// Sends a gentle nudge once per stay when at Home >= 90m without a calendar event.
+  Future<void> sendIdleHomeNudge(StayPoint stay) async {
+    if (_nudgedStayIds.contains(stay.id)) return;
+    _nudgedStayIds.add(stay.id);
+
+    await initialize();
+    const androidDetails = AndroidNotificationDetails(
+      _nudgeChannelId,
+      _nudgeChannelName,
+      channelDescription: _nudgeChannelDesc,
+      importance: Importance.low,
+      priority: Priority.low,
+    );
+    const iosDetails = DarwinNotificationDetails();
+
+    await _plugin.show(
+      'nudge_${stay.id}'.hashCode,
+      '${stay.durationMinutes}m at ${stay.effectiveLabel}',
+      'Want a 15-min walk, reading break, or quick swap instead of scrolling?',
+      const NotificationDetails(android: androidDetails, iOS: iosDetails),
+      payload: stay.id,
+    );
+  }
+
+  /// Sends a personalized nudge when the user's custom If-Then rule triggers.
+  Future<void> sendCustomRuleNudge(StayPoint stay, String suggestion) async {
+    if (_nudgedStayIds.contains(stay.id)) return;
+    _nudgedStayIds.add(stay.id);
+
+    await initialize();
+    const androidDetails = AndroidNotificationDetails(
+      _nudgeChannelId,
+      _nudgeChannelName,
+      channelDescription: _nudgeChannelDesc,
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+    );
+    const iosDetails = DarwinNotificationDetails();
+
+    await _plugin.show(
+      'rule_${stay.id}'.hashCode,
+      'Your If-Then Rule · ${stay.durationMinutes}m at ${stay.bucket.shortLabel}',
+      'Time for: $suggestion',
+      const NotificationDetails(android: androidDetails, iOS: iosDetails),
+      payload: stay.id,
+    );
+  }
+
+  Future<bool> isDailyCheckInsEnabled() async {
+    final prefs = await SharedPreferences.getInstance();
+    return prefs.getBool(_dailyCheckInPref) ?? true;
+  }
+
+  Future<void> setDailyCheckInsEnabled(bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_dailyCheckInPref, enabled);
+    await initialize();
+
+    if (!enabled) {
+      await _plugin.cancel(_dailyReminderId);
+      return;
+    }
+
+    const androidDetails = AndroidNotificationDetails(
+      _nudgeChannelId,
+      _nudgeChannelName,
+      channelDescription: _nudgeChannelDesc,
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+    );
+    const iosDetails = DarwinNotificationDetails();
+
+    await _plugin.periodicallyShow(
+      _dailyReminderId,
+      'Daily LifeROI Check-In',
+      'Review today\'s stays and pick 1 off-screen swap to keep your streak alive.',
+      RepeatInterval.daily,
+      const NotificationDetails(android: androidDetails, iOS: iosDetails),
+      androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+    );
+  }
+
+  @pragma('vm:entry-point')
+  static Future<void> _onNotificationAction(
+    NotificationResponse response,
+  ) async {
+    final stayId = response.payload;
+    final actionId = response.actionId;
+    if (stayId == null || actionId == null) return;
+
+    if (actionId.startsWith('mood_')) {
+      final moodName = actionId.replaceFirst('mood_', '');
+      final rating = MoodRating.fromStorage(moodName);
+      if (rating != null) {
+        await DatabaseService.instance.updateStayMood(
+          stayId: stayId,
+          mood: rating,
+        );
+      }
+    }
+  }
+}

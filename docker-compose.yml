@@ -1,0 +1,103 @@
+services:
+  location-service:
+    build:
+      context: ./services
+      dockerfile: location-service/Dockerfile
+    ports:
+      - "3001:3001"
+    environment:
+      - PORT=3001
+      - DATA_DIR=/data
+    volumes:
+      - location_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3001/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  analytics-service:
+    build:
+      context: ./services
+      dockerfile: analytics-service/Dockerfile
+    ports:
+      - "3002:3002"
+    environment:
+      - PORT=3002
+      - LOCATION_SERVICE_URL=http://location-service:3001
+    depends_on:
+      location-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3002/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  insights-service:
+    build:
+      context: ./services
+      dockerfile: insights-service/Dockerfile
+    ports:
+      - "3003:3003"
+    environment:
+      - PORT=3003
+      - LOCATION_SERVICE_URL=http://location-service:3001
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    depends_on:
+      location-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3003/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  workflows-service:
+    build:
+      context: ./services
+      dockerfile: workflows-service/Dockerfile
+    ports:
+      - "3004:3004"
+    environment:
+      - PORT=3004
+      - DATA_DIR=/data
+    volumes:
+      - workflows_data:/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:3004/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  api-gateway:
+    build:
+      context: ./services
+      dockerfile: api-gateway/Dockerfile
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - LOCATION_SERVICE_URL=http://location-service:3001
+      - ANALYTICS_SERVICE_URL=http://analytics-service:3002
+      - INSIGHTS_SERVICE_URL=http://insights-service:3003
+      - WORKFLOWS_SERVICE_URL=http://workflows-service:3004
+      - GATEWAY_API_KEY=${GATEWAY_API_KEY:-}
+    depends_on:
+      location-service:
+        condition: service_healthy
+      analytics-service:
+        condition: service_healthy
+      insights-service:
+        condition: service_healthy
+      workflows-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  location_data:
+  workflows_data:

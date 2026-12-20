@@ -1,0 +1,1139 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
+import 'package:provider/provider.dart';
+import '../models/life_bucket.dart';
+import '../models/mood_rating.dart';
+import '../models/stay_point.dart';
+import '../models/transit_leg.dart';
+import '../providers/life_roi_provider.dart';
+import '../services/activity_suggestions_service.dart';
+import '../services/calendar_service.dart';
+import '../services/place_activity_service.dart';
+import 'swap_timer_screen.dart';
+
+class TimelineScreen extends StatefulWidget {
+  const TimelineScreen({super.key});
+
+  @override
+  State<TimelineScreen> createState() => _TimelineScreenState();
+}
+
+class _TimelineScreenState extends State<TimelineScreen> {
+  LifeBucket? _selectedBucket;
+
+  @override
+  Widget build(BuildContext context) {
+    return Consumer<LifeRoiProvider>(
+      builder: (context, provider, _) {
+        if (provider.isLoading) {
+          return const Center(child: CircularProgressIndicator());
+        }
+
+        final stays = provider.stays;
+        final legs = provider.legs;
+        final untagged = provider.untaggedStays;
+        final filteredStays = _selectedBucket == null
+            ? stays
+            : stays.where((s) => s.bucket == _selectedBucket).toList();
+
+        return RefreshIndicator(
+          onRefresh: provider.loadLast30Days,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            children: [
+              if (provider.nextFreeGap != null) ...[
+                _FreeGapBanner(
+                  gap: provider.nextFreeGap!,
+                  onStartSwap: () {
+                    final idea = ActivitySuggestionsService.instance
+                        .suggestionsForMaxMinutes(
+                          provider.nextFreeGap!.durationMinutes,
+                        )
+                        .last;
+                    Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => SwapTimerScreen(suggestion: idea),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 16),
+              ],
+              if (untagged.isNotEmpty) ...[
+                _UntaggedSpotCard(
+                  stay: untagged.first,
+                  remainingCount: untagged.length,
+                  onTag: () => _showTagSheet(context, provider, untagged.first),
+                ),
+                const SizedBox(height: 16),
+              ],
+              if (stays.isNotEmpty) ...[
+                _BucketFilterBar(
+                  selectedBucket: _selectedBucket,
+                  untaggedCount: untagged.length,
+                  onSelected: (bucket) =>
+                      setState(() => _selectedBucket = bucket),
+                ),
+                const SizedBox(height: 12),
+              ],
+              if (stays.isEmpty)
+                _EmptyTimeline(onLoadDemo: provider.loadDemoData)
+              else if (filteredStays.isEmpty)
+                _EmptyFilterState(
+                  bucket: _selectedBucket!,
+                  onClear: () => setState(() => _selectedBucket = null),
+                )
+              else
+                ..._buildChronologicalItems(
+                  context,
+                  provider,
+                  filteredStays,
+                  legs,
+                ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
+  List<Widget> _buildChronologicalItems(
+    BuildContext context,
+    LifeRoiProvider provider,
+    List<StayPoint> stays,
+    List<TransitLeg> legs,
+  ) {
+    final items = <Widget>[];
+    final timeFmt = DateFormat('h:mm a');
+    final dateFmt = DateFormat('EEE, MMM d');
+    final now = DateTime.now();
+    final todayKey = dateFmt.format(now);
+    final yesterdayKey = dateFmt.format(now.subtract(const Duration(days: 1)));
+
+    // Preserve day order (stays are already sorted newest-first).
+    final dayOrder = <String>[];
+    final staysByDay = <String, List<StayPoint>>{};
+    for (final stay in stays) {
+      final dayStr = dateFmt.format(stay.startTime);
+      if (!staysByDay.containsKey(dayStr)) {
+        dayOrder.add(dayStr);
+        staysByDay[dayStr] = [];
+      }
+      staysByDay[dayStr]!.add(stay);
+    }
+
+    for (final dayStr in dayOrder) {
+      final dayStays = staysByDay[dayStr]!;
+      final totalDur = dayStays.fold<Duration>(
+        Duration.zero,
+        (sum, s) => sum + s.duration,
+      );
+      final displayDay = dayStr == todayKey
+          ? 'TODAY'
+          : dayStr == yesterdayKey
+              ? 'YESTERDAY'
+              : dayStr.toUpperCase();
+
+      // Club stays at the same place within this day to remove clutter.
+      final groupOrder = <String>[];
+      final grouped = <String, List<StayPoint>>{};
+      for (final stay in dayStays) {
+        final placeKey =
+            '${(stay.knownPlaceId ?? stay.placeLabel).toLowerCase()}_${stay.bucket.name}';
+        if (!grouped.containsKey(placeKey)) {
+          groupOrder.add(placeKey);
+          grouped[placeKey] = [];
+        }
+        grouped[placeKey]!.add(stay);
+      }
+
+      items.add(
+        _DayHeader(
+          displayDay: displayDay,
+          placeCount: groupOrder.length,
+          totalDuration: totalDur,
+          dayStays: dayStays,
+        ),
+      );
+
+      for (final key in groupOrder) {
+        final sessions = grouped[key]!;
+        items.add(
+          _ClubbedStayCard(
+            sessions: sessions,
+            timeFmt: timeFmt,
+            initiallyExpanded: displayDay == 'TODAY',
+            availableActivities:
+                provider.activitiesForBucket(sessions.first.bucket),
+            onTapTag: (s) => _showTagSheet(context, provider, s),
+            onSelectMood: (s, mood) => _showMoodNoteDialog(
+              context,
+              provider,
+              s,
+              mood,
+            ),
+            onToggleActivity: (s, activity) {
+              HapticFeedback.selectionClick();
+              provider.toggleStayActivity(
+                stay: s,
+                activity: activity,
+              );
+            },
+            onAddCustomActivity: (s) =>
+                _showAddActivityDialog(context, provider, s),
+          ),
+        );
+      }
+
+      final dayStayIds = dayStays.map((s) => s.id).toSet();
+      final dayLegs =
+          legs.where((l) => dayStayIds.contains(l.toStayId)).toList();
+      if (dayLegs.isNotEmpty) {
+        final totalTransit = dayLegs.fold<Duration>(
+          Duration.zero,
+          (sum, l) => sum + l.duration,
+        );
+        final totalKm = dayLegs.fold<double>(
+          0.0,
+          (sum, l) => sum + l.distanceKm,
+        );
+        items.add(
+          Padding(
+            padding: const EdgeInsets.only(left: 10, bottom: 10),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.directions_car_rounded,
+                  size: 14,
+                  color: Colors.white38,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  '${dayLegs.length} ${dayLegs.length == 1 ? 'trip' : 'trips'} · ${_formatDuration(totalTransit)} · ${totalKm.toStringAsFixed(1)} km',
+                  style: const TextStyle(fontSize: 11, color: Colors.white54),
+                ),
+              ],
+            ),
+          ),
+        );
+      }
+    }
+    return items;
+  }
+
+  void _showTagSheet(
+    BuildContext context,
+    LifeRoiProvider provider,
+    StayPoint stay,
+  ) {
+    final controller = TextEditingController(text: stay.placeLabel);
+    LifeBucket selected = stay.bucket == LifeBucket.untagged
+        ? LifeBucket.thirdPlaceSocial
+        : stay.bucket;
+
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) {
+        return StatefulBuilder(
+          builder: (ctx, setState) {
+            return Padding(
+              padding: EdgeInsets.only(
+                left: 20,
+                right: 20,
+                top: 20,
+                bottom: MediaQuery.of(ctx).viewInsets.bottom + 24,
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Tag This Spot',
+                    style: Theme.of(ctx).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    'Future visits here will auto-tag automatically.',
+                    style: Theme.of(ctx)
+                        .textTheme
+                        .bodySmall
+                        ?.copyWith(color: Colors.white60),
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    controller: controller,
+                    decoration: const InputDecoration(
+                      labelText: 'Place Name',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: LifeBucket.coreBuckets.map((bucket) {
+                      final isSelected = bucket == selected;
+                      return ChoiceChip(
+                        avatar: Icon(bucket.icon, size: 16),
+                        label: Text(bucket.label),
+                        selected: isSelected,
+                        onSelected: (_) => setState(() => selected = bucket),
+                      );
+                    }).toList(),
+                  ),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton(
+                      onPressed: () {
+                        final name = controller.text.trim();
+                        if (name.isEmpty) return;
+                        provider.tagStayPoint(
+                          stay: stay,
+                          placeName: name,
+                          bucket: selected,
+                        );
+                        Navigator.pop(ctx);
+                      },
+                      child: const Text('Save Spot'),
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _showAddActivityDialog(
+    BuildContext context,
+    LifeRoiProvider provider,
+    StayPoint stay,
+  ) {
+    final controller = TextEditingController();
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Add ${stay.bucket.shortLabel} Activity'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'e.g. Guitar Practice, Reading, Call Family',
+          ),
+          onSubmitted: (val) async {
+            if (val.trim().isEmpty) return;
+            await provider.addCustomStayActivity(
+              stay: stay,
+              customActivity: val,
+            );
+            if (ctx.mounted) Navigator.pop(ctx);
+          },
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final val = controller.text.trim();
+              if (val.isEmpty) return;
+              await provider.addCustomStayActivity(
+                stay: stay,
+                customActivity: val,
+              );
+              if (ctx.mounted) Navigator.pop(ctx);
+            },
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showMoodNoteDialog(
+    BuildContext context,
+    LifeRoiProvider provider,
+    StayPoint stay,
+    MoodRating mood,
+  ) {
+    final noteCtrl = TextEditingController(text: stay.moodNote ?? '');
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('${mood.emoji} ${mood.label}'),
+        content: TextField(
+          controller: noteCtrl,
+          decoration: const InputDecoration(
+            hintText: 'Optional 1-line note (why?)',
+            border: OutlineInputBorder(),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              provider.setStayMood(stayId: stay.id, mood: mood);
+              Navigator.pop(ctx);
+            },
+            child: const Text('Skip Note'),
+          ),
+          FilledButton(
+            onPressed: () {
+              provider.setStayMood(
+                stayId: stay.id,
+                mood: mood,
+                note: noteCtrl.text.trim().isEmpty ? null : noteCtrl.text.trim(),
+              );
+              Navigator.pop(ctx);
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FreeGapBanner extends StatelessWidget {
+  final CalendarFreeGap gap;
+  final VoidCallback onStartSwap;
+
+  const _FreeGapBanner({required this.gap, required this.onStartSwap});
+
+  @override
+  Widget build(BuildContext context) {
+    final fmt = DateFormat('h:mm a');
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF14242B), Color(0xFF121622)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: const Color(0xFF3B82F6).withOpacity(0.35)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.event_available_rounded, color: Color(0xFF60A5FA)),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Open Window Today',
+                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+                ),
+                Text(
+                  '${fmt.format(gap.start)} – ${fmt.format(gap.end)} (${gap.durationMinutes}m free)',
+                  style: const TextStyle(fontSize: 12, color: Colors.white70),
+                ),
+              ],
+            ),
+          ),
+          FilledButton.tonal(
+            onPressed: onStartSwap,
+            child: const Text('Use It'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _UntaggedSpotCard extends StatelessWidget {
+  final StayPoint stay;
+  final int remainingCount;
+  final VoidCallback onTag;
+
+  const _UntaggedSpotCard({
+    required this.stay,
+    required this.remainingCount,
+    required this.onTag,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final title = remainingCount > 1
+        ? 'New Spot Detected ($remainingCount remaining)'
+        : 'New Spot Detected';
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xFF231F16), Color(0xFF121622)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.amber.withOpacity(0.4)),
+      ),
+      child: Row(
+        children: [
+          const Icon(Icons.add_location_alt_rounded, color: Colors.amber),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+                Text(
+                  '${stay.placeLabel} • ${stay.durationMinutes} mins',
+                  style: const TextStyle(fontSize: 12, color: Colors.white70),
+                ),
+              ],
+            ),
+          ),
+          FilledButton(onPressed: onTag, child: const Text('Tag')),
+        ],
+      ),
+    );
+  }
+}
+
+class _BucketFilterBar extends StatelessWidget {
+  final LifeBucket? selectedBucket;
+  final int untaggedCount;
+  final ValueChanged<LifeBucket?> onSelected;
+
+  const _BucketFilterBar({
+    required this.selectedBucket,
+    required this.untaggedCount,
+    required this.onSelected,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 38,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: ChoiceChip(
+              label: const Text('All'),
+              selected: selectedBucket == null,
+              onSelected: (_) => onSelected(null),
+            ),
+          ),
+          if (untaggedCount > 0)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                avatar: const Icon(Icons.help_outline_rounded, size: 16),
+                label: Text('Untagged ($untaggedCount)'),
+                selected: selectedBucket == LifeBucket.untagged,
+                onSelected: (_) => onSelected(
+                  selectedBucket == LifeBucket.untagged
+                      ? null
+                      : LifeBucket.untagged,
+                ),
+              ),
+            ),
+          ...LifeBucket.coreBuckets.map((bucket) {
+            final isSelected = selectedBucket == bucket;
+            return Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: ChoiceChip(
+                avatar: Icon(bucket.icon, size: 16, color: bucket.color),
+                label: Text(bucket.shortLabel),
+                selected: isSelected,
+                onSelected: (_) => onSelected(isSelected ? null : bucket),
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+}
+
+class _EmptyFilterState extends StatelessWidget {
+  final LifeBucket bucket;
+  final VoidCallback onClear;
+
+  const _EmptyFilterState({required this.bucket, required this.onClear});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(24),
+      decoration: BoxDecoration(
+        color: const Color(0xFF161B26),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        children: [
+          Icon(bucket.icon, size: 36, color: bucket.color),
+          const SizedBox(height: 10),
+          Text(
+            'No stops in ${bucket.label}',
+            style: const TextStyle(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          TextButton(
+            onPressed: onClear,
+            child: const Text('Show All Stops'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DayHeader extends StatelessWidget {
+  final String displayDay;
+  final int placeCount;
+  final Duration totalDuration;
+  final List<StayPoint> dayStays;
+
+  const _DayHeader({
+    required this.displayDay,
+    required this.placeCount,
+    required this.totalDuration,
+    required this.dayStays,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final totalMins = totalDuration.inMinutes;
+    final byBucket = <LifeBucket, int>{};
+    for (final s in dayStays) {
+      byBucket[s.bucket] = (byBucket[s.bucket] ?? 0) + s.durationMinutes;
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 16, bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                displayDay,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.2,
+                    ),
+              ),
+              Text(
+                '$placeCount ${placeCount == 1 ? 'place' : 'places'} · ${_formatDuration(totalDuration)}',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white60,
+                ),
+              ),
+            ],
+          ),
+          if (totalMins > 0) ...[
+            const SizedBox(height: 6),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(4),
+              child: SizedBox(
+                height: 4,
+                child: Row(
+                  children: byBucket.entries
+                      .where((e) => e.value > 0)
+                      .map(
+                        (e) => Expanded(
+                          flex: e.value,
+                          child: Container(color: e.key.color),
+                        ),
+                      )
+                      .toList(),
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _ClubbedStayCard extends StatefulWidget {
+  final List<StayPoint> sessions;
+  final DateFormat timeFmt;
+  final bool initiallyExpanded;
+  final List<String> availableActivities;
+  final ValueChanged<StayPoint> onTapTag;
+  final void Function(StayPoint stay, MoodRating mood) onSelectMood;
+  final void Function(StayPoint stay, String activity) onToggleActivity;
+  final ValueChanged<StayPoint> onAddCustomActivity;
+
+  const _ClubbedStayCard({
+    required this.sessions,
+    required this.timeFmt,
+    this.initiallyExpanded = true,
+    required this.availableActivities,
+    required this.onTapTag,
+    required this.onSelectMood,
+    required this.onToggleActivity,
+    required this.onAddCustomActivity,
+  });
+
+  @override
+  State<_ClubbedStayCard> createState() => _ClubbedStayCardState();
+}
+
+class _ClubbedStayCardState extends State<_ClubbedStayCard> {
+  int _selectedIndex = 0;
+  late bool _expanded;
+
+  @override
+  void initState() {
+    super.initState();
+    _expanded = widget.initiallyExpanded;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final sessions = widget.sessions;
+    final idx = _selectedIndex.clamp(0, sessions.length - 1);
+    final activeStay = sessions[idx];
+    final bucket = activeStay.bucket;
+    final isLive = sessions.any((s) => s.isOngoing);
+    final totalDuration = sessions.fold<Duration>(
+      Duration.zero,
+      (sum, s) => sum + s.duration,
+    );
+    final selectedActivities = activeStay.activities;
+    final hasDoomscrolling =
+        selectedActivities.contains(PlaceActivityService.doomscrollingLabel);
+    final cardXp = sessions.fold<int>(0, (sum, s) {
+      var xp = 0;
+      if (s.activities.isNotEmpty) xp += 10;
+      if (s.mood != null) xp += 15;
+      return sum + xp;
+    });
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 12),
+      decoration: BoxDecoration(
+        gradient: LinearGradient(
+          colors: [
+            bucket.color.withOpacity(0.14),
+            const Color(0xFF121622),
+          ],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(
+          color: bucket.color.withOpacity(0.30),
+        ),
+      ),
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 200),
+        curve: Curves.easeOutCubic,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              InkWell(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  setState(() => _expanded = !_expanded);
+                },
+                borderRadius: BorderRadius.circular(14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 42,
+                      height: 42,
+                      decoration: BoxDecoration(
+                        color: bucket.color.withOpacity(0.18),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: Icon(bucket.icon, color: bucket.color, size: 22),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            sessions.length > 1
+                                ? activeStay.placeLabel
+                                : activeStay.effectiveLabel,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 16,
+                              letterSpacing: -0.3,
+                            ),
+                          ),
+                          const SizedBox(height: 3),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 2,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              InkWell(
+                                onTap: () => widget.onTapTag(activeStay),
+                                borderRadius: BorderRadius.circular(8),
+                                child: Text(
+                                  '${bucket.shortLabel} ▾',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: bucket.color,
+                                  ),
+                                ),
+                              ),
+                              if (sessions.length > 1)
+                                Text(
+                                  '· ${sessions.length} windows',
+                                  style: const TextStyle(
+                                    fontSize: 12,
+                                    color: Colors.white60,
+                                  ),
+                                ),
+                              if (cardXp > 0)
+                                Text(
+                                  '· +$cardXp XP',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.amber,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        if (isLive) ...[
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 3,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF22F3A8).withOpacity(0.16),
+                              borderRadius: BorderRadius.circular(10),
+                              border: Border.all(
+                                color:
+                                    const Color(0xFF22F3A8).withOpacity(0.5),
+                              ),
+                            ),
+                            child: const Text(
+                              '● LIVE',
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.4,
+                                color: Color(0xFF22F3A8),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                        ],
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: bucket.color.withOpacity(0.16),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            _formatDuration(totalDuration),
+                            style: TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 13,
+                              color: bucket.color,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(
+                      _expanded
+                          ? Icons.expand_less_rounded
+                          : Icons.expand_more_rounded,
+                      size: 18,
+                      color: Colors.white54,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 10),
+              if (sessions.length > 1)
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: List.generate(sessions.length, (i) {
+                    final s = sessions[i];
+                    final isSel = i == idx;
+                    final label =
+                        '${widget.timeFmt.format(s.startTime)} – ${widget.timeFmt.format(s.endTime)}';
+                    return ChoiceChip(
+                      label: Text('$label (${_formatDuration(s.duration)})'),
+                      selected: isSel,
+                      selectedColor: bucket.color.withOpacity(0.24),
+                      labelStyle: TextStyle(
+                        fontSize: 11,
+                        fontWeight: isSel ? FontWeight.w700 : FontWeight.w500,
+                      ),
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        setState(() => _selectedIndex = i);
+                      },
+                    );
+                  }),
+                )
+              else
+                Text(
+                  '${widget.timeFmt.format(activeStay.startTime)} – ${widget.timeFmt.format(activeStay.endTime)}',
+                  style: const TextStyle(fontSize: 12, color: Colors.white60),
+                ),
+              if (!_expanded &&
+                  (selectedActivities.isNotEmpty || activeStay.mood != null)) ...[
+                const SizedBox(height: 6),
+                Text(
+                  [
+                    if (selectedActivities.isNotEmpty)
+                      selectedActivities.join(' · '),
+                    if (activeStay.mood != null)
+                      '${activeStay.mood!.emoji} ${activeStay.mood!.label}',
+                  ].join('  •  '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 12, color: Colors.white70),
+                ),
+              ],
+              if (_expanded && activeStay.bucket != LifeBucket.untagged) ...[
+                const SizedBox(height: 10),
+                Text(
+                  selectedActivities.isEmpty
+                      ? 'What did you do here? (optional)'
+                      : 'Activities (${selectedActivities.length} selected)',
+                  style: const TextStyle(fontSize: 11, color: Colors.white54),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    ...widget.availableActivities.map((act) {
+                      final selected = selectedActivities.contains(act);
+                      final isDoom =
+                          act == PlaceActivityService.doomscrollingLabel;
+                      return FilterChip(
+                        label: Text(act),
+                        selected: selected,
+                        selectedColor: isDoom
+                            ? Colors.amber.withOpacity(0.22)
+                            : bucket.color.withOpacity(0.22),
+                        labelStyle: TextStyle(
+                          fontSize: 11,
+                          color: selected && isDoom ? Colors.amberAccent : null,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                        onSelected: (_) =>
+                            widget.onToggleActivity(activeStay, act),
+                      );
+                    }),
+                    ActionChip(
+                      avatar: const Icon(Icons.add_rounded, size: 14),
+                      label: const Text('Add', style: TextStyle(fontSize: 11)),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => widget.onAddCustomActivity(activeStay),
+                    ),
+                  ],
+                ),
+                if (hasDoomscrolling) ...[
+                  const SizedBox(height: 8),
+                  ActionChip(
+                    avatar: const Icon(
+                      Icons.swap_horiz_rounded,
+                      size: 16,
+                      color: Color(0xFF22F3A8),
+                    ),
+                    label: const Text(
+                      'Explore alternatives to Doomscrolling',
+                      style: TextStyle(fontSize: 11, color: Color(0xFF22F3A8)),
+                    ),
+                    backgroundColor: const Color(0xFF22F3A8).withOpacity(0.12),
+                    side: BorderSide.none,
+                    visualDensity: VisualDensity.compact,
+                    onPressed: () => _showQuickSwapSheet(context, activeStay),
+                  ),
+                ],
+              ],
+              if (_expanded && activeStay.bucket != LifeBucket.home) ...[
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: MoodRating.values.map((m) {
+                    final selected = activeStay.mood == m;
+                    return ChoiceChip(
+                      label: Text('${m.emoji} ${m.label}'),
+                      selected: selected,
+                      labelStyle: const TextStyle(fontSize: 11),
+                      visualDensity: VisualDensity.compact,
+                      onSelected: (_) {
+                        HapticFeedback.selectionClick();
+                        widget.onSelectMood(activeStay, m);
+                      },
+                    );
+                  }).toList(),
+                ),
+              ],
+              if (activeStay.moodNote != null &&
+                  activeStay.moodNote!.isNotEmpty) ...[
+                const SizedBox(height: 6),
+                Text(
+                  '"${activeStay.moodNote!}"',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    fontStyle: FontStyle.italic,
+                    color: Colors.white70,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  void _showQuickSwapSheet(BuildContext context, StayPoint stay) {
+    final ideas =
+        ActivitySuggestionsService.instance.suggestionsForMaxMinutes(45);
+    showModalBottomSheet(
+      context: context,
+      builder: (ctx) {
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Instead of scrolling (${_formatDuration(stay.duration)} at ${stay.effectiveLabel})',
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Try reclaiming 15–45 mins with one of these off-screen activities:',
+                style: TextStyle(fontSize: 12, color: Colors.white60),
+              ),
+              const SizedBox(height: 12),
+              ...ideas.take(4).map(
+                    (idea) => ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: CircleAvatar(
+                        backgroundColor:
+                            idea.targetBucket.color.withOpacity(0.18),
+                        child: Icon(
+                          idea.icon,
+                          color: idea.targetBucket.color,
+                          size: 18,
+                        ),
+                      ),
+                      title: Text(
+                        '${idea.title} (${idea.durationMinutes}m)',
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w600,
+                          fontSize: 14,
+                        ),
+                      ),
+                      subtitle: Text(
+                        idea.description,
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                      trailing: FilledButton.tonal(
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          Navigator.push(
+                            context,
+                            MaterialPageRoute(
+                              builder: (_) => SwapTimerScreen(suggestion: idea),
+                            ),
+                          );
+                        },
+                        child: const Text('Start'),
+                      ),
+                    ),
+                  ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+String _formatDuration(Duration d) {
+  final h = d.inHours;
+  final m = d.inMinutes.remainder(60);
+  if (h == 0) return '${m}m';
+  return '${h}h ${m}m';
+}
+
+class _EmptyTimeline extends StatelessWidget {
+  final VoidCallback onLoadDemo;
+
+  const _EmptyTimeline({required this.onLoadDemo});
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 48, horizontal: 16),
+      child: Column(
+        children: [
+          const Icon(Icons.explore_outlined, size: 56, color: Colors.white38),
+          const SizedBox(height: 16),
+          const Text(
+            'No Stay Points Logged Yet',
+            style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Start Passive Audit to automatically detect stops (>10 mins) and transit legs, or load a 7-day sample week.',
+            textAlign: TextAlign.center,
+            style: TextStyle(color: Colors.white60),
+          ),
+          const SizedBox(height: 20),
+          FilledButton.icon(
+            onPressed: onLoadDemo,
+            icon: const Icon(Icons.auto_awesome),
+            label: const Text('Load 7-Day Demo Data'),
+          ),
+        ],
+      ),
+    );
+  }
+}

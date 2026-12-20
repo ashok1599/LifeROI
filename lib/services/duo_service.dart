@@ -1,0 +1,280 @@
+import 'dart:convert';
+import 'dart:math' as math;
+import 'package:shared_preferences/shared_preferences.dart';
+import '../models/life_bucket.dart';
+import '../models/stay_point.dart';
+import '../models/weekly_digest.dart';
+import 'api_gateway_client.dart';
+import 'firestore_sync_service.dart';
+import 'gamification_service.dart';
+
+class DuoPartner {
+  final String? code;
+  final String name;
+  final int level;
+  final String levelTitle;
+  final int streakDays;
+  final int reclaimedMinutes;
+  final Map<String, int> bucketMinutes;
+  final List<String> topActivities;
+  final DateTime updatedAt;
+
+  const DuoPartner({
+    this.code,
+    required this.name,
+    required this.level,
+    required this.levelTitle,
+    required this.streakDays,
+    required this.reclaimedMinutes,
+    this.bucketMinutes = const {},
+    this.topActivities = const [],
+    required this.updatedAt,
+  });
+
+  String get formattedReclaimedHours =>
+      (reclaimedMinutes / 60.0).toStringAsFixed(1);
+
+  double hoursForBucket(LifeBucket bucket) =>
+      (bucketMinutes[bucket.name] ?? 0) / 60.0;
+
+  Map<String, dynamic> toJson() => {
+        if (code != null && code!.isNotEmpty) 'c': code,
+        'n': name,
+        'l': level,
+        'lt': levelTitle,
+        's': streakDays,
+        'r': reclaimedMinutes,
+        if (bucketMinutes.isNotEmpty) 'bm': bucketMinutes,
+        if (topActivities.isNotEmpty) 'ta': topActivities,
+        'u': updatedAt.toIso8601String(),
+      };
+
+  factory DuoPartner.fromJson(Map<String, dynamic> json) {
+    final rawBm = json['bm'] as Map<String, dynamic>?;
+    final parsedBm = <String, int>{};
+    if (rawBm != null) {
+      for (final e in rawBm.entries) {
+        parsedBm[e.key] = (e.value as num?)?.toInt() ?? 0;
+      }
+    }
+    final rawTa = json['ta'] as List<dynamic>?;
+    final parsedTa =
+        rawTa?.map((e) => e.toString()).toList() ?? const <String>[];
+
+    return DuoPartner(
+      code: json['c'] as String?,
+      name: (json['n'] as String?) ?? 'Friend',
+      level: (json['l'] as num?)?.toInt() ?? 1,
+      levelTitle: (json['lt'] as String?) ?? 'Observer',
+      streakDays: (json['s'] as num?)?.toInt() ?? 0,
+      reclaimedMinutes: (json['r'] as num?)?.toInt() ?? 0,
+      bucketMinutes: parsedBm,
+      topActivities: parsedTa,
+      updatedAt:
+          DateTime.tryParse((json['u'] as String?) ?? '') ?? DateTime.now(),
+    );
+  }
+}
+
+/// Privacy-first 2-person Accountability Duo.
+/// Invite codes contain ONLY Level, Streak, and Reclaimed Minutes (zero locations).
+class DuoService {
+  DuoService._();
+  static final DuoService instance = DuoService._();
+
+  static const String _partnerKey = 'accountability_duo_partner_v1';
+  static const String _myCodeKey = 'my_unique_connect_code_v1';
+  static const String _prefix = 'LIFEROI-';
+  static const String _shortPrefix = 'ROI-';
+  static const String _alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+
+  /// Generates a deterministic 6-char connect code (e.g. `ROI-A7K9M2`) from [uid].
+  static String shortCodeForUid(String uid) {
+    var hash = 2166136261;
+    for (final unit in uid.codeUnits) {
+      hash ^= unit;
+      hash = (hash * 16777619) & 0x7fffffff;
+    }
+    final buf = StringBuffer(_shortPrefix);
+    var v = hash;
+    for (var i = 0; i < 6; i++) {
+      buf.write(_alphabet[v % _alphabet.length]);
+      v = (v ~/ _alphabet.length) ^ (hash >> ((i + 1) * 3));
+      if (v <= 0) v += 977 * (i + 1);
+    }
+    return buf.toString();
+  }
+
+  Future<String> getOrCreateMyConnectCode({String? uid}) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (uid != null && uid.trim().isNotEmpty) {
+      final code = shortCodeForUid(uid.trim());
+      await prefs.setString(_myCodeKey, code);
+      return code;
+    }
+    final existing = prefs.getString(_myCodeKey);
+    if (existing != null && existing.startsWith(_shortPrefix)) {
+      return existing;
+    }
+    final rand = math.Random.secure();
+    final buf = StringBuffer(_shortPrefix);
+    for (var i = 0; i < 6; i++) {
+      buf.write(_alphabet[rand.nextInt(_alphabet.length)]);
+    }
+    final code = buf.toString();
+    await prefs.setString(_myCodeKey, code);
+    return code;
+  }
+
+  DuoPartner buildMySnapshot({
+    String? code,
+    required String myName,
+    required GamificationProfile profile,
+    required int weeklyReclaimedMinutes,
+    WeeklyDigest? digest,
+    List<StayPoint> stays = const [],
+  }) {
+    final bm = <String, int>{};
+    if (digest != null) {
+      for (final b in LifeBucket.coreBuckets) {
+        final mins = (digest.bucketDurations[b] ?? Duration.zero).inMinutes;
+        if (mins > 0) bm[b.name] = mins;
+      }
+    }
+
+    final activityCounts = <String, int>{};
+    final cutoff = DateTime.now().subtract(const Duration(days: 7));
+    for (final s in stays) {
+      if (s.startTime.isBefore(cutoff)) continue;
+      for (final a in s.activities) {
+        activityCounts[a] = (activityCounts[a] ?? 0) + s.durationMinutes;
+      }
+    }
+    final sortedActivities = activityCounts.entries.toList()
+      ..sort((a, b) => b.value.compareTo(a.value));
+    final topActivities = sortedActivities.take(3).map((e) => e.key).toList();
+
+    return DuoPartner(
+      code: code,
+      name: myName.trim().isEmpty ? 'Me' : myName.trim(),
+      level: profile.level,
+      levelTitle: profile.levelTitle,
+      streakDays: profile.streakDays,
+      reclaimedMinutes: weeklyReclaimedMinutes,
+      bucketMinutes: bm,
+      topActivities: topActivities,
+      updatedAt: DateTime.now(),
+    );
+  }
+
+  Future<void> publishMyProfile({
+    required String code,
+    required String myName,
+    required GamificationProfile profile,
+    required int weeklyReclaimedMinutes,
+    WeeklyDigest? digest,
+    List<StayPoint> stays = const [],
+  }) async {
+    final snap = buildMySnapshot(
+      code: code,
+      myName: myName,
+      profile: profile,
+      weeklyReclaimedMinutes: weeklyReclaimedMinutes,
+      digest: digest,
+      stays: stays,
+    );
+    await FirestoreSyncService.instance.publishDuoProfile(code, snap.toJson());
+  }
+
+  String createInviteCode({
+    required String myName,
+    required GamificationProfile profile,
+    required int weeklyReclaimedMinutes,
+    WeeklyDigest? digest,
+    List<StayPoint> stays = const [],
+  }) {
+    final payload = buildMySnapshot(
+      myName: myName,
+      profile: profile,
+      weeklyReclaimedMinutes: weeklyReclaimedMinutes,
+      digest: digest,
+      stays: stays,
+    );
+    final encoded = base64Url.encode(utf8.encode(jsonEncode(payload.toJson())));
+    return '$_prefix$encoded';
+  }
+
+  Future<DuoPartner?> connectByCode(String raw) async {
+    final trimmed = raw.trim();
+    if (trimmed.toUpperCase().startsWith(_shortPrefix)) {
+      final code = trimmed.toUpperCase();
+      final remote =
+          await FirestoreSyncService.instance.lookupDuoProfileByCode(code);
+      if (remote == null) return null;
+      return DuoPartner.fromJson({...remote, 'c': code});
+    }
+    return parseInviteCode(trimmed);
+  }
+
+  DuoPartner? parseInviteCode(String raw) {
+    final trimmed = raw.trim();
+    if (!trimmed.startsWith(_prefix)) return null;
+    try {
+      final b64 = trimmed.substring(_prefix.length);
+      final jsonStr = utf8.decode(base64Url.decode(b64));
+      final map = jsonDecode(jsonStr) as Map<String, dynamic>;
+      return DuoPartner.fromJson(map);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<DuoPartner?> loadPartner() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_partnerKey);
+    DuoPartner? localPartner;
+    if (raw != null && raw.isNotEmpty) {
+      try {
+        localPartner = DuoPartner.fromJson(jsonDecode(raw) as Map<String, dynamic>);
+      } catch (_) {}
+    }
+
+    // If linked via a short connect code (ROI-XXXXXX), refresh live from Firestore.
+    if (localPartner?.code != null &&
+        localPartner!.code!.toUpperCase().startsWith(_shortPrefix)) {
+      final live = await FirestoreSyncService.instance
+          .lookupDuoProfileByCode(localPartner.code!);
+      if (live != null) {
+        final merged = DuoPartner.fromJson({...live, 'c': localPartner.code});
+        await prefs.setString(_partnerKey, jsonEncode(merged.toJson()));
+        return merged;
+      }
+    }
+
+    final remoteFirestore = await FirestoreSyncService.instance.fetchDuoPartner();
+    if (remoteFirestore != null) {
+      await prefs.setString(_partnerKey, jsonEncode(remoteFirestore));
+      return DuoPartner.fromJson(remoteFirestore);
+    }
+    final remote = await ApiGatewayClient.instance.fetchDuoPartner();
+    if (remote != null) {
+      await prefs.setString(_partnerKey, jsonEncode(remote));
+      return DuoPartner.fromJson(remote);
+    }
+    return localPartner;
+  }
+
+  Future<void> savePartner(DuoPartner partner) async {
+    final prefs = await SharedPreferences.getInstance();
+    final payload = partner.toJson();
+    await prefs.setString(_partnerKey, jsonEncode(payload));
+    await FirestoreSyncService.instance.saveDuoPartner(payload);
+    await ApiGatewayClient.instance.saveDuoPartner(payload);
+  }
+
+  Future<void> clearPartner() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_partnerKey);
+    await ApiGatewayClient.instance.clearDuoPartner();
+  }
+}

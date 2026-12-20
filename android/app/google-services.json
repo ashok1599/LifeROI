@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "468957466346",
+    "project_id": "liferoi-8d8b7",
+    "storage_bucket": "liferoi-8d8b7.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:468957466346:android:0b5347c803088bffa09193",
+        "android_client_info": {
+          "package_name": "com.liferoi.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "468957466346-jo0o9i3o1p9japer351vk6suhd7ktv19.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.liferoi.app",
+            "certificate_hash": "ec0f98dc69cc8f4e4503d54043c19926bccc2db7"
+          }
+        },
+        {
+          "client_id": "468957466346-cln6m9m582j52hdej2k6l10ar0ffq1gv.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCr6b8f_YzgnhbnBQgWkHnVfPLiEz05D9I"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "468957466346-cln6m9m582j52hdej2k6l10ar0ffq1gv.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
