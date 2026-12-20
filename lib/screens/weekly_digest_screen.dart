@@ -423,6 +423,11 @@ class _WeeklyDigestScreenState extends State<WeeklyDigestScreen> {
               myProfile: provider.gamification,
               myReclaimedMinutes: provider.reclaimStats.totalMinutes,
               myReclaimedHours: provider.reclaimStats.formattedHours,
+              myLatestVibeLabel: provider.todayVibes.isNotEmpty
+                  ? '${provider.todayVibes.first.emoji} ${provider.todayVibes.first.label}'
+                  : null,
+              incomingNudge: provider.incomingNudge,
+              pendingFollowers: provider.pendingFollowers,
               myDigest: digest,
               myStays: provider.stays,
               partner: provider.duoPartner,
@@ -431,6 +436,27 @@ class _WeeklyDigestScreenState extends State<WeeklyDigestScreen> {
               onJoinPartner: () => _showJoinDuoDialog(context, provider),
               onRemovePartner: provider.clearDuo,
               onRemoveCircleFriend: provider.removeFromCircle,
+              onFollowBack: (code) async {
+                final res = await provider.followBack(code);
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      res.ok
+                          ? 'Followed back!'
+                          : (res.error ?? 'Could not follow back'),
+                    ),
+                  ),
+                );
+              },
+              onRefreshCircle: () async {
+                await provider.refreshCircle();
+                if (context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Close Circle synced!')),
+                  );
+                }
+              },
               onNudgeFriend: (friend) async {
                 final ok = await provider.nudgeCircleFriend(friend);
                 if (!context.mounted) return;
@@ -843,6 +869,9 @@ class _AccountabilityDuoCard extends StatelessWidget {
   final GamificationProfile myProfile;
   final int myReclaimedMinutes;
   final String myReclaimedHours;
+  final String? myLatestVibeLabel;
+  final ({String from, DateTime at})? incomingNudge;
+  final List<({String code, String name})> pendingFollowers;
   final WeeklyDigest myDigest;
   final List<dynamic> myStays;
   final DuoPartner? partner;
@@ -850,6 +879,8 @@ class _AccountabilityDuoCard extends StatelessWidget {
   final VoidCallback onShareMyCode;
   final VoidCallback onJoinPartner;
   final VoidCallback onRemovePartner;
+  final VoidCallback onRefreshCircle;
+  final Future<void> Function(String code) onFollowBack;
   final Future<void> Function(DuoPartner friend) onRemoveCircleFriend;
   final Future<void> Function(DuoPartner friend) onNudgeFriend;
 
@@ -859,6 +890,9 @@ class _AccountabilityDuoCard extends StatelessWidget {
     required this.myProfile,
     required this.myReclaimedMinutes,
     required this.myReclaimedHours,
+    this.myLatestVibeLabel,
+    this.incomingNudge,
+    this.pendingFollowers = const [],
     required this.myDigest,
     required this.myStays,
     required this.partner,
@@ -866,6 +900,8 @@ class _AccountabilityDuoCard extends StatelessWidget {
     required this.onShareMyCode,
     required this.onJoinPartner,
     required this.onRemovePartner,
+    required this.onRefreshCircle,
+    required this.onFollowBack,
     required this.onRemoveCircleFriend,
     required this.onNudgeFriend,
   });
@@ -935,6 +971,11 @@ class _AccountabilityDuoCard extends StatelessWidget {
                   ),
                 ),
               ),
+              IconButton(
+                icon: const Icon(Icons.refresh_rounded, size: 18),
+                tooltip: 'Sync Squad Vibes',
+                onPressed: onRefreshCircle,
+              ),
               if (partner != null && circle.isEmpty)
                 IconButton(
                   icon: const Icon(Icons.close_rounded, size: 18),
@@ -943,6 +984,84 @@ class _AccountabilityDuoCard extends StatelessWidget {
                 ),
             ],
           ),
+          if (incomingNudge != null) ...[
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF10B981).withOpacity(0.14),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: const Color(0xFF10B981).withOpacity(0.35),
+                ),
+              ),
+              child: Row(
+                children: [
+                  const Text('👋', style: TextStyle(fontSize: 15)),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${incomingNudge!.from} nudged you!',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF6EE7B7),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (pendingFollowers.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (final f in pendingFollowers)
+              Container(
+                margin: const EdgeInsets.only(bottom: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF8B5CF6).withOpacity(0.14),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: const Color(0xFF8B5CF6).withOpacity(0.35),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        '${f.name} (${f.code}) added you',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonal(
+                      onPressed: () => onFollowBack(f.code),
+                      style: FilledButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 4,
+                        ),
+                        minimumSize: Size.zero,
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                      child: const Text(
+                        'Follow Back',
+                        style: TextStyle(fontSize: 11),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+          ],
           const SizedBox(height: 4),
           const Text(
             'Weekly Reclaimed Hours & Streak leaderboard with up to 5 friends — zero locations.',
@@ -1004,9 +1123,24 @@ class _AccountabilityDuoCard extends StatelessWidget {
             const SizedBox(height: 8),
             ...List.generate(leaderboard.length, (i) {
               final row = leaderboard[i];
+              final topMinutes = leaderboard.first.reclaimedMinutes
+                  .clamp(1, 100000);
+              final rankBadge = i == 0
+                  ? '🥇'
+                  : i == 1
+                      ? '🥈'
+                      : i == 2
+                          ? '🥉'
+                          : '#${i + 1}';
+              final vibeText = row.isMe
+                  ? myLatestVibeLabel
+                  : (row.friend?.hasRecentVibe == true
+                      ? '${row.friend!.latestVibeEmoji ?? '✨'} ${row.friend!.latestVibeLabel}${row.friend!.latestVibeNote != null ? ' — "${row.friend!.latestVibeNote}"' : ''}'
+                      : null);
+
               return Container(
                 margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                 decoration: BoxDecoration(
                   color: row.isMe
                       ? const Color(0xFF22F3A8).withOpacity(0.08)
@@ -1014,70 +1148,109 @@ class _AccountabilityDuoCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
                     color: row.isMe
-                        ? const Color(0xFF22F3A8).withOpacity(0.3)
+                        ? const Color(0xFF22F3A8).withOpacity(0.32)
                         : Colors.white12,
                   ),
                 ),
-                child: Row(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      '#${i + 1}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w900,
-                        fontSize: 13,
-                        color: i == 0
-                            ? const Color(0xFFFBBF24)
-                            : Colors.white54,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            row.name,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 13,
+                    Row(
+                      children: [
+                        Text(
+                          rankBadge,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w900,
+                            fontSize: 15,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                row.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              Text(
+                                'Lv ${row.level} · 🔥 ${row.streak}d · ${row.reclaimedHours}h saved',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: Colors.white60,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (!row.isMe && row.friend != null) ...[
+                          TextButton(
+                            onPressed: () => onNudgeFriend(row.friend!),
+                            style: TextButton.styleFrom(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 4,
+                              ),
+                              minimumSize: Size.zero,
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              '👋 Nudge',
+                              style: TextStyle(fontSize: 11),
                             ),
                           ),
-                          Text(
-                            'Lv ${row.level} · 🔥 ${row.streak}d · ${row.reclaimedHours}h saved',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.white60,
-                            ),
+                          IconButton(
+                            icon: const Icon(Icons.close_rounded, size: 16),
+                            tooltip: 'Remove from Circle',
+                            padding: EdgeInsets.zero,
+                            constraints: const BoxConstraints(),
+                            onPressed: () => onRemoveCircleFriend(row.friend!),
                           ),
                         ],
-                      ),
+                      ],
                     ),
-                    if (!row.isMe && row.friend != null) ...[
-                      TextButton(
-                        onPressed: () => onNudgeFriend(row.friend!),
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
+                    if (vibeText != null) ...[
+                      const SizedBox(height: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 9,
+                          vertical: 4,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withOpacity(0.06),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Text(
+                          vibeText,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.white70,
                           ),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
-                        child: const Text(
-                          '👋 Nudge',
-                          style: TextStyle(fontSize: 11),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.close_rounded, size: 16),
-                        tooltip: 'Remove from Circle',
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(),
-                        onPressed: () => onRemoveCircleFriend(row.friend!),
                       ),
                     ],
+                    const SizedBox(height: 6),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: LinearProgressIndicator(
+                        value: (row.reclaimedMinutes / topMinutes)
+                            .clamp(0.04, 1.0),
+                        minHeight: 4,
+                        backgroundColor: Colors.white10,
+                        valueColor: AlwaysStoppedAnimation<Color>(
+                          row.isMe
+                              ? const Color(0xFF22F3A8)
+                              : const Color(0xFFA78BFA),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
               );

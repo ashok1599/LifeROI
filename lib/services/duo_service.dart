@@ -7,6 +7,7 @@ import '../models/weekly_digest.dart';
 import 'api_gateway_client.dart';
 import 'firestore_sync_service.dart';
 import 'gamification_service.dart';
+import 'vibe_check_service.dart';
 
 class DuoPartner {
   final String? code;
@@ -17,6 +18,10 @@ class DuoPartner {
   final int reclaimedMinutes;
   final Map<String, int> bucketMinutes;
   final List<String> topActivities;
+  final String? latestVibeEmoji;
+  final String? latestVibeLabel;
+  final String? latestVibeNote;
+  final DateTime? latestVibeAt;
   final DateTime updatedAt;
 
   const DuoPartner({
@@ -28,8 +33,18 @@ class DuoPartner {
     required this.reclaimedMinutes,
     this.bucketMinutes = const {},
     this.topActivities = const [],
+    this.latestVibeEmoji,
+    this.latestVibeLabel,
+    this.latestVibeNote,
+    this.latestVibeAt,
     required this.updatedAt,
   });
+
+  bool get hasRecentVibe =>
+      latestVibeLabel != null &&
+      latestVibeLabel!.isNotEmpty &&
+      (latestVibeAt == null ||
+          DateTime.now().difference(latestVibeAt!).inHours < 24);
 
   String get formattedReclaimedHours =>
       (reclaimedMinutes / 60.0).toStringAsFixed(1);
@@ -46,6 +61,11 @@ class DuoPartner {
         'r': reclaimedMinutes,
         if (bucketMinutes.isNotEmpty) 'bm': bucketMinutes,
         if (topActivities.isNotEmpty) 'ta': topActivities,
+        if (latestVibeEmoji != null) 've': latestVibeEmoji,
+        if (latestVibeLabel != null) 'vl': latestVibeLabel,
+        if (latestVibeNote != null && latestVibeNote!.isNotEmpty)
+          'vn': latestVibeNote,
+        if (latestVibeAt != null) 'vt': latestVibeAt!.toIso8601String(),
         'u': updatedAt.toIso8601String(),
       };
 
@@ -70,6 +90,10 @@ class DuoPartner {
       reclaimedMinutes: (json['r'] as num?)?.toInt() ?? 0,
       bucketMinutes: parsedBm,
       topActivities: parsedTa,
+      latestVibeEmoji: json['ve'] as String?,
+      latestVibeLabel: json['vl'] as String?,
+      latestVibeNote: json['vn'] as String?,
+      latestVibeAt: DateTime.tryParse((json['vt'] as String?) ?? ''),
       updatedAt:
           DateTime.tryParse((json['u'] as String?) ?? '') ?? DateTime.now(),
     );
@@ -135,6 +159,7 @@ class DuoService {
     required int weeklyReclaimedMinutes,
     WeeklyDigest? digest,
     List<StayPoint> stays = const [],
+    VibeCheckEntry? latestVibe,
   }) {
     final bm = <String, int>{};
     if (digest != null) {
@@ -165,6 +190,10 @@ class DuoService {
       reclaimedMinutes: weeklyReclaimedMinutes,
       bucketMinutes: bm,
       topActivities: topActivities,
+      latestVibeEmoji: latestVibe?.emoji,
+      latestVibeLabel: latestVibe?.label,
+      latestVibeNote: latestVibe?.note,
+      latestVibeAt: latestVibe?.timestamp,
       updatedAt: DateTime.now(),
     );
   }
@@ -176,6 +205,7 @@ class DuoService {
     required int weeklyReclaimedMinutes,
     WeeklyDigest? digest,
     List<StayPoint> stays = const [],
+    VibeCheckEntry? latestVibe,
   }) async {
     final snap = buildMySnapshot(
       code: code,
@@ -184,6 +214,7 @@ class DuoService {
       weeklyReclaimedMinutes: weeklyReclaimedMinutes,
       digest: digest,
       stays: stays,
+      latestVibe: latestVibe,
     );
     await FirestoreSyncService.instance.publishDuoProfile(code, snap.toJson());
   }
@@ -194,6 +225,7 @@ class DuoService {
     required int weeklyReclaimedMinutes,
     WeeklyDigest? digest,
     List<StayPoint> stays = const [],
+    VibeCheckEntry? latestVibe,
   }) {
     final payload = buildMySnapshot(
       myName: myName,
@@ -201,6 +233,7 @@ class DuoService {
       weeklyReclaimedMinutes: weeklyReclaimedMinutes,
       digest: digest,
       stays: stays,
+      latestVibe: latestVibe,
     );
     final encoded = base64Url.encode(utf8.encode(jsonEncode(payload.toJson())));
     return '$_prefix$encoded';
@@ -426,15 +459,86 @@ class DuoService {
   Future<bool> sendNudge({
     required DuoPartner target,
     required String fromName,
+    String? emoji,
   }) async {
     final code = target.code;
     if (code == null || !code.toUpperCase().startsWith(_shortPrefix)) {
       return false;
     }
+    final sender = fromName.trim().isEmpty ? 'A friend' : fromName.trim();
     await FirestoreSyncService.instance.publishDuoProfile(code, {
-      'lastNudgeFrom': fromName.trim().isEmpty ? 'A friend' : fromName.trim(),
+      'lastNudgeFrom': emoji != null ? '$sender $emoji' : sender,
       'lastNudgeAt': DateTime.now().toIso8601String(),
     });
     return true;
+  }
+
+  Future<({String from, DateTime at})?> fetchIncomingNudge(String myCode) async {
+    if (myCode.trim().isEmpty) return null;
+    final data = await FirestoreSyncService.instance.lookupDuoProfileByCode(myCode);
+    if (data == null) return null;
+    final from = data['lastNudgeFrom'] as String?;
+    final at = DateTime.tryParse((data['lastNudgeAt'] as String?) ?? '');
+    if (from == null || from.isEmpty || at == null) return null;
+    if (DateTime.now().difference(at).inHours >= 24) return null;
+    return (from: from, at: at);
+  }
+
+  /// Notifies [targetCode] in Firestore so they can 1-tap Follow Back.
+  Future<void> notifyFollowed({
+    required String targetCode,
+    required String myCode,
+    required String myName,
+  }) async {
+    if (!targetCode.toUpperCase().startsWith(_shortPrefix) ||
+        myCode.trim().isEmpty) {
+      return;
+    }
+    final upperMyCode = myCode.trim().toUpperCase();
+    await FirestoreSyncService.instance.publishDuoProfile(targetCode, {
+      'followers': {
+        upperMyCode: {
+          'c': upperMyCode,
+          'n': myName.trim().isEmpty ? 'A friend' : myName.trim(),
+          'at': DateTime.now().toIso8601String(),
+        },
+      },
+    });
+  }
+
+  /// Returns friends who added [myCode] and are not yet in [currentCircle].
+  Future<List<({String code, String name})>> fetchPendingFollowers({
+    required String myCode,
+    required List<DuoPartner> currentCircle,
+  }) async {
+    if (myCode.trim().isEmpty) return const [];
+    final data =
+        await FirestoreSyncService.instance.lookupDuoProfileByCode(myCode);
+    if (data == null) return const [];
+    final raw = data['followers'];
+    if (raw is! Map) return const [];
+
+    final existingCodes = currentCircle
+        .map((e) => (e.code ?? '').trim().toUpperCase())
+        .where((c) => c.isNotEmpty)
+        .toSet();
+    final upperMyCode = myCode.trim().toUpperCase();
+
+    final pending = <({String code, String name})>[];
+    for (final entry in raw.entries) {
+      final val = entry.value;
+      if (val is! Map) continue;
+      final code = ((val['c'] as String?) ?? entry.key.toString())
+          .trim()
+          .toUpperCase();
+      if (code.isEmpty ||
+          code == upperMyCode ||
+          existingCodes.contains(code)) {
+        continue;
+      }
+      final name = ((val['n'] as String?) ?? 'Friend').trim();
+      pending.add((code: code, name: name.isEmpty ? 'Friend' : name));
+    }
+    return pending;
   }
 }

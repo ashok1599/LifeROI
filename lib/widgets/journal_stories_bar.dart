@@ -14,6 +14,7 @@ class JournalStoriesBar extends StatelessWidget {
   final List<VibeCheckEntry> todayVibes;
   final List<DuoPartner> circle;
   final VoidCallback onTapVibeCheck;
+  final Future<void> Function(DuoPartner friend, String emoji)? onReactToFriend;
 
   const JournalStoriesBar({
     super.key,
@@ -24,6 +25,7 @@ class JournalStoriesBar extends StatelessWidget {
     required this.todayVibes,
     required this.circle,
     required this.onTapVibeCheck,
+    this.onReactToFriend,
   });
 
   @override
@@ -34,9 +36,13 @@ class JournalStoriesBar extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
       decoration: BoxDecoration(
-        color: const Color(0xFF0E131D),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white.withOpacity(0.08)),
+        gradient: const LinearGradient(
+          colors: [Color(0xFF101624), Color(0xFF0B1018)],
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+        ),
+        borderRadius: BorderRadius.circular(22),
+        border: Border.all(color: Colors.white.withOpacity(0.09)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -117,14 +123,18 @@ class JournalStoriesBar extends StatelessWidget {
                 for (final friend in circle)
                   _StoryRingItem(
                     label: friend.name,
-                    badgeText: friend.name.isNotEmpty
-                        ? friend.name.trim()[0].toUpperCase()
-                        : 'F',
-                    subLabel: '🔥 ${friend.streakDays}d',
-                    gradientColors: const [
-                      Color(0xFF8B5CF6),
-                      Color(0xFFEC4899),
-                    ],
+                    badgeText: friend.hasRecentVibe &&
+                            (friend.latestVibeEmoji?.isNotEmpty ?? false)
+                        ? friend.latestVibeEmoji!
+                        : (friend.name.isNotEmpty
+                            ? friend.name.trim()[0].toUpperCase()
+                            : 'F'),
+                    subLabel: friend.hasRecentVibe
+                        ? friend.latestVibeLabel!
+                        : '🔥 ${friend.streakDays}d',
+                    gradientColors: friend.hasRecentVibe
+                        ? const [Color(0xFF10B981), Color(0xFFEC4899)]
+                        : const [Color(0xFF8B5CF6), Color(0xFFEC4899)],
                     onTap: () => _openFriendStory(context, friend),
                   ),
                 if (circle.isEmpty)
@@ -160,11 +170,13 @@ class JournalStoriesBar extends StatelessWidget {
         title: todayVibes.isNotEmpty
             ? '${todayVibes.first.emoji} ${todayVibes.first.label}'
             : 'Writing today\'s story',
-        body: todayVibes.isNotEmpty && todayVibes.first.note != null
-            ? '"${todayVibes.first.note}"'
+        quote: todayVibes.isNotEmpty ? todayVibes.first.note : null,
+        body: todayVibes.isNotEmpty
+            ? 'Stamped at ${DateFormat('h:mm a').format(todayVibes.first.timestamp)} · ${todayStays.length} places logged today.'
             : 'You\'ve logged ${todayStays.length} places today and reclaimed ${myReclaimedHours}h this week.',
         metricLabel: 'STREAK & LEVEL',
         metricValue: '🔥 ${myProfile.streakDays}d · Lv ${myProfile.level}',
+        accentColor: const Color(0xFF10B981),
       ),
       _JournalPageData(
         eyebrow: 'PAGE 02 · TIME & SPOTS',
@@ -172,10 +184,11 @@ class JournalStoriesBar extends StatelessWidget {
             ? 'Quiet day so far'
             : topActs.take(2).join(' · '),
         body: todayStays.isEmpty
-            ? 'Drop a 1-Tap Vibe Check or let Auto-Pilot capture your next spot.'
+            ? 'Tap "Vibe Check" to stamp what you\'re doing right now, or let Auto-Pilot capture your next spot.'
             : '${todayStays.length} stays captured today across ${todayStays.map((s) => s.bucket.shortLabel).toSet().join(', ')}.',
         metricLabel: 'RECLAIMED THIS WEEK',
         metricValue: '${myReclaimedHours}h off-screen',
+        accentColor: const Color(0xFF8B5CF6),
       ),
       _JournalPageData(
         eyebrow: 'PAGE 03 · VIBE STAMPS',
@@ -183,16 +196,17 @@ class JournalStoriesBar extends StatelessWidget {
             ? 'No Vibe Checks yet today'
             : '${todayVibes.length} check-in${todayVibes.length == 1 ? '' : 's'} stamped',
         body: todayVibes.isEmpty
-            ? 'Tap "Vibe Check" below to stamp what you\'re doing right now in 2 seconds.'
+            ? 'Tap "Add Vibe" below to stamp your current focus or mood in 2 seconds.'
             : todayVibes
-                .take(3)
+                .take(4)
                 .map(
                   (v) =>
                       '${DateFormat('h:mm a').format(v.timestamp)}  ${v.emoji} ${v.label}${v.note != null ? ' — "${v.note}"' : ''}',
                 )
                 .join('\n'),
         metricLabel: 'JOURNAL MODE',
-        metricValue: 'Private · On-device',
+        metricValue: 'Synced to Close Circle',
+        accentColor: const Color(0xFFF59E0B),
       ),
     ];
 
@@ -214,38 +228,50 @@ class JournalStoriesBar extends StatelessWidget {
   void _openFriendStory(BuildContext context, DuoPartner friend) {
     final topBucketEntries = friend.bucketMinutes.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
-    final splitText = topBucketEntries.isEmpty
-        ? 'Syncing time split…'
-        : topBucketEntries
-            .take(3)
-            .map((e) => '${e.key.toUpperCase()}: ${(e.value / 60).toStringAsFixed(1)}h')
-            .join(' · ');
+    final splitBars = topBucketEntries
+        .take(3)
+        .map((e) => (
+              label: e.key,
+              hours: e.value / 60.0,
+            ))
+        .toList();
 
     final pages = [
       _JournalPageData(
-        eyebrow: 'CLOSE CIRCLE · ${friend.name.toUpperCase()}',
-        title: 'Lv ${friend.level} ${friend.levelTitle}',
-        body:
-            '${friend.name} has reclaimed ${friend.formattedReclaimedHours}h this week and is on a ${friend.streakDays}-day streak.',
-        metricLabel: 'STREAK',
-        metricValue: '🔥 ${friend.streakDays} days',
+        eyebrow: 'TODAY\'S POST · ${friend.name.toUpperCase()}',
+        title: friend.hasRecentVibe
+            ? '${friend.latestVibeEmoji ?? '✨'} ${friend.latestVibeLabel}'
+            : 'Lv ${friend.level} ${friend.levelTitle}',
+        quote: friend.hasRecentVibe ? friend.latestVibeNote : null,
+        body: friend.hasRecentVibe
+            ? 'Posted ${friend.latestVibeAt != null ? DateFormat('MMM d, h:mm a').format(friend.latestVibeAt!) : 'recently'} · ${friend.formattedReclaimedHours}h reclaimed this week.'
+            : '${friend.name} has reclaimed ${friend.formattedReclaimedHours}h this week on a ${friend.streakDays}-day streak.',
+        metricLabel: 'STREAK & LEVEL',
+        metricValue: '🔥 ${friend.streakDays}d · Lv ${friend.level}',
+        accentColor: const Color(0xFF10B981),
       ),
       _JournalPageData(
         eyebrow: 'WEEKLY RHYTHM',
         title: friend.topActivities.isEmpty
-            ? 'Balanced week'
+            ? '${friend.formattedReclaimedHours}h Reclaimed'
             : friend.topActivities.take(2).join(' · '),
-        body: splitText,
+        body: splitBars.isEmpty
+            ? '${friend.name} hasn\'t synced a 7-day time split yet.'
+            : 'Top time buckets over the last 7 days:',
+        bars: splitBars,
         metricLabel: 'RECLAIMED',
-        metricValue: '${friend.formattedReclaimedHours}h saved',
+        metricValue: '${friend.formattedReclaimedHours}h off-screen',
+        accentColor: const Color(0xFF8B5CF6),
       ),
       _JournalPageData(
-        eyebrow: 'PRIVACY-FIRST SHARE',
+        eyebrow: 'CLOSE CIRCLE · PRIVACY',
         title: 'Zero GPS shared',
-        body:
-            'You only see ${friend.name}\'s streak, reclaimed hours, and general activity split.',
-        metricLabel: 'UPDATED',
+        body: friend.topActivities.isNotEmpty
+            ? 'Top activities: ${friend.topActivities.join(' · ')}\n\nOnly Streak, Reclaimed Hours, and Vibe Checks are shared.'
+            : 'Only ${friend.name}\'s Streak, Reclaimed Hours, and Vibe Checks are shared.',
+        metricLabel: 'LAST SYNCED',
         metricValue: DateFormat('MMM d, h:mm a').format(friend.updatedAt),
+        accentColor: const Color(0xFFEC4899),
       ),
     ];
 
@@ -256,6 +282,9 @@ class JournalStoriesBar extends StatelessWidget {
         authorName: friend.name,
         subtitle: 'Close Circle',
         pages: pages,
+        onReact: onReactToFriend == null
+            ? null
+            : (emoji) => onReactToFriend!(friend, emoji),
       ),
     );
   }
@@ -348,16 +377,22 @@ class _StoryRingItem extends StatelessWidget {
 class _JournalPageData {
   final String eyebrow;
   final String title;
+  final String? quote;
   final String body;
+  final List<({String label, double hours})> bars;
   final String metricLabel;
   final String metricValue;
+  final Color accentColor;
 
   const _JournalPageData({
     required this.eyebrow,
     required this.title,
+    this.quote,
     required this.body,
+    this.bars = const [],
     required this.metricLabel,
     required this.metricValue,
+    required this.accentColor,
   });
 }
 
@@ -366,12 +401,14 @@ class _JournalStoryModal extends StatefulWidget {
   final String subtitle;
   final List<_JournalPageData> pages;
   final VoidCallback? onAddVibe;
+  final Future<void> Function(String emoji)? onReact;
 
   const _JournalStoryModal({
     required this.authorName,
     required this.subtitle,
     required this.pages,
     this.onAddVibe,
+    this.onReact,
   });
 
   @override
@@ -379,226 +416,357 @@ class _JournalStoryModal extends StatefulWidget {
 }
 
 class _JournalStoryModalState extends State<_JournalStoryModal> {
+  final PageController _pageController = PageController();
   int _index = 0;
   String? _reaction;
 
-  void _next() {
-    if (_index < widget.pages.length - 1) {
-      setState(() => _index++);
-    } else {
-      Navigator.pop(context);
-    }
+  @override
+  void dispose() {
+    _pageController.dispose();
+    super.dispose();
   }
 
-  void _prev() {
-    if (_index > 0) setState(() => _index--);
+  void _goTo(int target) {
+    if (target < 0) return;
+    if (target >= widget.pages.length) {
+      Navigator.pop(context);
+      return;
+    }
+    _pageController.animateToPage(
+      target,
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOutCubic,
+    );
   }
 
   @override
   Widget build(BuildContext context) {
-    final page = widget.pages[_index];
     final todayStr = DateFormat('EEEE, MMM d').format(DateTime.now());
 
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 28),
       backgroundColor: Colors.transparent,
       child: Container(
-        constraints: const BoxConstraints(maxWidth: 420, maxHeight: 560),
+        constraints: const BoxConstraints(maxWidth: 420, maxHeight: 580),
         decoration: BoxDecoration(
           gradient: const LinearGradient(
-            colors: [Color(0xFF15192B), Color(0xFF0C1018)],
+            colors: [Color(0xFF171C30), Color(0xFF0B0F17)],
             begin: Alignment.topLeft,
             end: Alignment.bottomRight,
           ),
           borderRadius: BorderRadius.circular(28),
-          border: Border.all(color: Colors.white.withOpacity(0.14)),
+          border: Border.all(color: Colors.white.withOpacity(0.15)),
         ),
-        child: GestureDetector(
-          onTapUp: (details) {
-            final width = context.size?.width ?? 360;
-            if (details.localPosition.dx < width * 0.35) {
-              _prev();
-            } else {
-              _next();
-            }
-          },
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(18, 16, 18, 18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Story progress segments
-                Row(
-                  children: List.generate(widget.pages.length, (i) {
-                    return Expanded(
-                      child: Container(
-                        height: 3,
-                        margin: EdgeInsets.only(
-                          right: i == widget.pages.length - 1 ? 0 : 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: i <= _index
-                              ? const Color(0xFF10B981)
-                              : Colors.white24,
-                          borderRadius: BorderRadius.circular(3),
-                        ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Story progress segments
+              Row(
+                children: List.generate(widget.pages.length, (i) {
+                  return Expanded(
+                    child: Container(
+                      height: 3.5,
+                      margin: EdgeInsets.only(
+                        right: i == widget.pages.length - 1 ? 0 : 6,
                       ),
-                    );
-                  }),
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    CircleAvatar(
-                      radius: 17,
-                      backgroundColor: const Color(0xFF8B5CF6).withOpacity(0.3),
-                      child: Text(
-                        widget.authorName.isNotEmpty
-                            ? widget.authorName[0].toUpperCase()
-                            : 'J',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
+                      decoration: BoxDecoration(
+                        color: i <= _index
+                            ? widget.pages[_index].accentColor
+                            : Colors.white24,
+                        borderRadius: BorderRadius.circular(3),
                       ),
                     ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            widget.authorName,
-                            style: const TextStyle(
-                              fontWeight: FontWeight.w800,
-                              fontSize: 14,
-                            ),
+                  );
+                }),
+              ),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  CircleAvatar(
+                    radius: 17,
+                    backgroundColor: const Color(0xFF8B5CF6).withOpacity(0.3),
+                    child: Text(
+                      widget.authorName.isNotEmpty
+                          ? widget.authorName[0].toUpperCase()
+                          : 'J',
+                      style: const TextStyle(
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          widget.authorName,
+                          style: const TextStyle(
+                            fontWeight: FontWeight.w800,
+                            fontSize: 14,
                           ),
-                          Text(
-                            '${widget.subtitle} · $todayStr',
-                            style: const TextStyle(
-                              fontSize: 11,
-                              color: Colors.white54,
-                            ),
+                        ),
+                        Text(
+                          '${widget.subtitle} · $todayStr',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: Colors.white54,
                           ),
-                        ],
-                      ),
-                    ),
-                    IconButton(
-                      icon: const Icon(Icons.close_rounded, color: Colors.white70),
-                      onPressed: () => Navigator.pop(context),
-                    ),
-                  ],
-                ),
-                const Spacer(),
-                Text(
-                  page.eyebrow,
-                  style: const TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: 1.2,
-                    color: Color(0xFF6EE7B7),
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Text(
-                  page.title,
-                  style: const TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.w900,
-                    height: 1.15,
-                  ),
-                ),
-                const SizedBox(height: 14),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(16),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.05),
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: Colors.white.withOpacity(0.09)),
-                  ),
-                  child: Text(
-                    page.body,
-                    style: const TextStyle(
-                      fontSize: 14,
-                      height: 1.5,
-                      color: Colors.white70,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF8B5CF6).withOpacity(0.14),
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '${page.metricLabel}: ',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: Colors.white60,
                         ),
-                      ),
-                      Text(
-                        page.metricValue,
-                        style: const TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                          color: Color(0xFFC4B5FD),
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                const Spacer(),
-                Row(
-                  children: [
-                    for (final emoji in ['🔥', '👏', '💪', '✨'])
-                      Padding(
-                        padding: const EdgeInsets.only(right: 8),
-                        child: InkWell(
-                          onTap: () {
-                            HapticFeedback.selectionClick();
-                            setState(() => _reaction = emoji);
-                          },
-                          borderRadius: BorderRadius.circular(20),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 11,
-                              vertical: 7,
-                            ),
-                            decoration: BoxDecoration(
-                              color: _reaction == emoji
-                                  ? const Color(0xFF10B981).withOpacity(0.25)
-                                  : Colors.white.withOpacity(0.06),
-                              borderRadius: BorderRadius.circular(20),
-                              border: Border.all(
-                                color: _reaction == emoji
-                                    ? const Color(0xFF10B981)
-                                    : Colors.white12,
+                  IconButton(
+                    icon: const Icon(Icons.close_rounded, color: Colors.white70),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) => GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTapUp: (details) {
+                      if (details.localPosition.dx < constraints.maxWidth * 0.35) {
+                        _goTo(_index - 1);
+                      } else {
+                        _goTo(_index + 1);
+                      }
+                    },
+                    child: PageView.builder(
+                      controller: _pageController,
+                      itemCount: widget.pages.length,
+                      onPageChanged: (i) => setState(() => _index = i),
+                      itemBuilder: (_, i) {
+                        final page = widget.pages[i];
+                        final maxBar = page.bars.isEmpty
+                            ? 1.0
+                            : page.bars
+                                .map((b) => b.hours)
+                                .reduce((a, b) => a > b ? a : b)
+                                .clamp(1.0, 168.0);
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Text(
+                              page.eyebrow,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1.2,
+                                color: page.accentColor,
                               ),
                             ),
-                            child: Text(emoji, style: const TextStyle(fontSize: 16)),
+                            const SizedBox(height: 10),
+                            Text(
+                              page.title,
+                              style: const TextStyle(
+                                fontSize: 25,
+                                fontWeight: FontWeight.w900,
+                                height: 1.15,
+                              ),
+                            ),
+                            if (page.quote != null && page.quote!.isNotEmpty) ...[
+                              const SizedBox(height: 12),
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: page.accentColor.withOpacity(0.1),
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border(
+                                    left: BorderSide(
+                                      color: page.accentColor,
+                                      width: 3,
+                                    ),
+                                  ),
+                                ),
+                                child: Text(
+                                  '"${page.quote}"',
+                                  style: const TextStyle(
+                                    fontSize: 14,
+                                    fontStyle: FontStyle.italic,
+                                    color: Colors.white,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 12),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(14),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withOpacity(0.05),
+                                borderRadius: BorderRadius.circular(16),
+                                border: Border.all(
+                                  color: Colors.white.withOpacity(0.09),
+                                ),
+                              ),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    page.body,
+                                    style: const TextStyle(
+                                      fontSize: 13.5,
+                                      height: 1.45,
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                  if (page.bars.isNotEmpty) ...[
+                                    const SizedBox(height: 10),
+                                    for (final bar in page.bars)
+                                      Padding(
+                                        padding: const EdgeInsets.only(bottom: 7),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            Row(
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment.spaceBetween,
+                                              children: [
+                                                Text(
+                                                  bar.label.toUpperCase(),
+                                                  style: const TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: Colors.white60,
+                                                  ),
+                                                ),
+                                                Text(
+                                                  '${bar.hours.toStringAsFixed(1)}h',
+                                                  style: const TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w700,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            const SizedBox(height: 3),
+                                            ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(4),
+                                              child: LinearProgressIndicator(
+                                                value: (bar.hours / maxBar)
+                                                    .clamp(0.0, 1.0),
+                                                minHeight: 5,
+                                                backgroundColor: Colors.white10,
+                                                valueColor:
+                                                    AlwaysStoppedAnimation<Color>(
+                                                  page.accentColor,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                  ],
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: page.accentColor.withOpacity(0.14),
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text(
+                                    '${page.metricLabel}: ',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                      color: Colors.white60,
+                                    ),
+                                  ),
+                                  Text(
+                                    page.metricValue,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w800,
+                                      color: page.accentColor,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ],
+                        );
+                      },
+                    ),
+                  ),
+                ),
+              ),
+              Row(
+                children: [
+                  for (final emoji in ['🔥', '👏', '💪', '✨'])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: InkWell(
+                        onTap: () async {
+                          HapticFeedback.selectionClick();
+                          setState(() => _reaction = emoji);
+                          if (widget.onReact != null) {
+                            await widget.onReact!(emoji);
+                          }
+                        },
+                        borderRadius: BorderRadius.circular(20),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
                           ),
+                          decoration: BoxDecoration(
+                            color: _reaction == emoji
+                                ? const Color(0xFF10B981).withOpacity(0.25)
+                                : Colors.white.withOpacity(0.06),
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: _reaction == emoji
+                                  ? const Color(0xFF10B981)
+                                  : Colors.white12,
+                            ),
+                          ),
+                          child: Text(emoji, style: const TextStyle(fontSize: 15)),
                         ),
                       ),
-                    const Spacer(),
-                    if (widget.onAddVibe != null)
-                      TextButton.icon(
-                        onPressed: widget.onAddVibe,
-                        icon: const Icon(Icons.edit_note_rounded, size: 18),
-                        label: const Text('Add Vibe'),
-                      ),
+                    ),
+                  const Spacer(),
+                  if (widget.onAddVibe != null)
+                    TextButton.icon(
+                      onPressed: widget.onAddVibe,
+                      icon: const Icon(Icons.edit_note_rounded, size: 17),
+                      label: const Text('Add Vibe', style: TextStyle(fontSize: 12)),
+                    )
+                  else ...[
+                    IconButton(
+                      icon: const Icon(Icons.chevron_left_rounded),
+                      tooltip: 'Previous',
+                      onPressed: _index > 0 ? () => _goTo(_index - 1) : null,
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.chevron_right_rounded),
+                      tooltip: 'Next',
+                      onPressed: () => _goTo(_index + 1),
+                    ),
                   ],
-                ),
-              ],
-            ),
+                ],
+              ),
+            ],
           ),
         ),
       ),

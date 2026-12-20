@@ -42,6 +42,8 @@ class LifeRoiProvider extends ChangeNotifier {
   DuoPartner? _duoPartner;
   List<DuoPartner> _closeCircle = [];
   List<VibeCheckEntry> _todayVibes = [];
+  ({String from, DateTime at})? _incomingNudge;
+  List<({String code, String name})> _pendingFollowers = [];
   String _myDisplayName = 'You';
   String _myConnectCode = '';
   bool _isLoading = false;
@@ -62,6 +64,8 @@ class LifeRoiProvider extends ChangeNotifier {
   DuoPartner? get duoPartner => _duoPartner;
   List<DuoPartner> get closeCircle => _closeCircle;
   List<VibeCheckEntry> get todayVibes => _todayVibes;
+  ({String from, DateTime at})? get incomingNudge => _incomingNudge;
+  List<({String code, String name})> get pendingFollowers => _pendingFollowers;
   String get myDisplayName => _myDisplayName;
   String get myConnectCode => _myConnectCode;
   bool get isLoading => _isLoading;
@@ -147,20 +151,15 @@ class LifeRoiProvider extends ChangeNotifier {
       legs: _legs,
       places: _knownPlaces,
     );
+    await _publishMyDuoSnapshot();
     if (_myConnectCode.isNotEmpty) {
-      final prefs = await SharedPreferences.getInstance();
-      final savedNick = prefs.getString('profile_display_name')?.trim();
-      final displayName = (savedNick != null && savedNick.isNotEmpty)
-          ? savedNick
-          : (AuthService.instance.currentUser?.displayName ?? 'Friend');
-      await DuoService.instance.publishMyProfile(
-        code: _myConnectCode,
-        myName: displayName,
-        profile: _gamification,
-        weeklyReclaimedMinutes: _reclaimStats.totalMinutes,
-        digest: _weeklyDigest,
-        stays: _stays,
+      _incomingNudge =
+          await DuoService.instance.fetchIncomingNudge(_myConnectCode);
+      _pendingFollowers = await DuoService.instance.fetchPendingFollowers(
+        myCode: _myConnectCode,
+        currentCircle: _closeCircle,
       );
+      notifyListeners();
     }
 
     final synced = await ApiGatewayClient.instance.syncAll(
@@ -315,6 +314,19 @@ class LifeRoiProvider extends ChangeNotifier {
     await loadLast30Days();
   }
 
+  Future<void> _publishMyDuoSnapshot() async {
+    if (_myConnectCode.isEmpty) return;
+    await DuoService.instance.publishMyProfile(
+      code: _myConnectCode,
+      myName: _myDisplayName,
+      profile: _gamification,
+      weeklyReclaimedMinutes: _reclaimStats.totalMinutes,
+      digest: _weeklyDigest,
+      stays: _stays,
+      latestVibe: _todayVibes.isNotEmpty ? _todayVibes.first : null,
+    );
+  }
+
   Future<void> logReclaimedSwap(ActivitySuggestion suggestion) async {
     await ReclaimLogService.instance.logSwap(suggestion);
     final now = DateTime.now();
@@ -331,21 +343,7 @@ class LifeRoiProvider extends ChangeNotifier {
       weeklyReclaimedMinutes: _reclaimStats.totalMinutes,
       digest: _weeklyDigest,
     );
-    if (_myConnectCode.isNotEmpty) {
-      final prefs = await SharedPreferences.getInstance();
-      final savedNick = prefs.getString('profile_display_name')?.trim();
-      final displayName = (savedNick != null && savedNick.isNotEmpty)
-          ? savedNick
-          : (AuthService.instance.currentUser?.displayName ?? 'Friend');
-      await DuoService.instance.publishMyProfile(
-        code: _myConnectCode,
-        myName: displayName,
-        profile: _gamification,
-        weeklyReclaimedMinutes: _reclaimStats.totalMinutes,
-        digest: _weeklyDigest,
-        stays: _stays,
-      );
-    }
+    await _publishMyDuoSnapshot();
     notifyListeners();
   }
 
@@ -370,6 +368,18 @@ class LifeRoiProvider extends ChangeNotifier {
     }
     _closeCircle = added.circle;
     _duoPartner = res.partner;
+    if (res.partner!.code != null &&
+        res.partner!.code!.toUpperCase().startsWith('ROI-') &&
+        _myConnectCode.isNotEmpty) {
+      await DuoService.instance.notifyFollowed(
+        targetCode: res.partner!.code!,
+        myCode: _myConnectCode,
+        myName: _myDisplayName,
+      );
+    }
+    _pendingFollowers.removeWhere(
+      (f) => f.code == (res.partner!.code ?? '').toUpperCase(),
+    );
     notifyListeners();
     return (ok: true, error: null);
   }
@@ -391,17 +401,37 @@ class LifeRoiProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<bool> nudgeCircleFriend(DuoPartner friend) async {
+  Future<bool> nudgeCircleFriend(DuoPartner friend, {String? emoji}) async {
     return DuoService.instance.sendNudge(
       target: friend,
       fromName: _myDisplayName,
+      emoji: emoji,
     );
   }
+
+  Future<void> refreshCircle() async {
+    await _publishMyDuoSnapshot();
+    _closeCircle = await DuoService.instance.loadCircle();
+    _duoPartner = _closeCircle.isNotEmpty ? _closeCircle.first : null;
+    if (_myConnectCode.isNotEmpty) {
+      _incomingNudge =
+          await DuoService.instance.fetchIncomingNudge(_myConnectCode);
+      _pendingFollowers = await DuoService.instance.fetchPendingFollowers(
+        myCode: _myConnectCode,
+        currentCircle: _closeCircle,
+      );
+    }
+    notifyListeners();
+  }
+
+  Future<({bool ok, String? error})> followBack(String code) =>
+      joinDuoWithResult(code);
 
   Future<void> logVibeCheck(VibePreset preset, {String? note}) async {
     await VibeCheckService.instance.logVibe(preset: preset, note: note);
     _todayVibes = await VibeCheckService.instance.loadTodayEntries();
     notifyListeners();
+    await _publishMyDuoSnapshot();
   }
 
   Future<void> clearDemoData() async {

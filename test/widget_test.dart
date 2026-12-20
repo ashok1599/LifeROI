@@ -21,6 +21,7 @@ import 'package:life_roi/services/place_activity_service.dart';
 import 'package:life_roi/services/reclaim_log_service.dart';
 import 'package:life_roi/services/usage_stats_service.dart';
 import 'package:life_roi/services/vibe_check_service.dart';
+import 'package:life_roi/widgets/journal_stories_bar.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -670,5 +671,54 @@ void main() {
     expect(AppUpdateService.isVersionNewer('v1.1.0', '1.0.9'), isTrue);
     expect(AppUpdateService.isVersionNewer('1.0.0', '1.0.0'), isFalse);
     expect(AppUpdateService.isVersionNewer('1.0.0', '1.0.2'), isFalse);
+  });
+
+  testWidgets('JournalStoriesBar shows friend vibe and flips pages on tap',
+      (tester) async {
+    final friend = DuoPartner(
+      code: 'ROI-123456',
+      name: 'Sam',
+      level: 3,
+      levelTitle: 'Explorer',
+      streakDays: 5,
+      reclaimedMinutes: 120,
+      latestVibeEmoji: '📖',
+      latestVibeLabel: 'Reading',
+      latestVibeNote: 'Atomic Habits',
+      latestVibeAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: JournalStoriesBar(
+            myName: 'Alex',
+            myProfile: GamificationService.instance.compute(
+              stays: const [],
+              swaps: const [],
+            ),
+            myReclaimedHours: '1.5',
+            todayStays: const [],
+            todayVibes: const [],
+            circle: [friend],
+            onTapVibeCheck: () {},
+          ),
+        ),
+      ),
+    );
+
+    expect(find.text('Sam'), findsOneWidget);
+    expect(find.text('Reading'), findsOneWidget);
+
+    await tester.tap(find.text('Sam'));
+    await tester.pumpAndSettle();
+    expect(find.text('📖 Reading'), findsOneWidget);
+    expect(find.text('"Atomic Habits"'), findsOneWidget);
+
+    // Tap right-side next button to flip to WEEKLY RHYTHM
+    await tester.tap(find.byIcon(Icons.chevron_right_rounded));
+    await tester.pumpAndSettle();
+    expect(find.text('WEEKLY RHYTHM'), findsOneWidget);
   });
 }

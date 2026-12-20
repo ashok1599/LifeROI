@@ -61,6 +61,20 @@ class _TimelineScreenState extends State<TimelineScreen> {
                 todayStays: todayStays,
                 todayVibes: provider.todayVibes,
                 circle: provider.closeCircle,
+                onReactToFriend: (friend, emoji) async {
+                  final ok = await provider.nudgeCircleFriend(friend, emoji: emoji);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? 'Sent $emoji to ${friend.name}'
+                              : 'Reacted $emoji',
+                        ),
+                      ),
+                    );
+                  }
+                },
                 onTapVibeCheck: () => showVibeCheckSheet(
                   context,
                   onSubmit: (preset, note) async {
