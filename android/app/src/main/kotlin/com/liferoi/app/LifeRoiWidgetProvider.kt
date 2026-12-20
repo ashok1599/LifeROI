@@ -69,6 +69,30 @@ class LifeRoiWidgetProvider : AppWidgetProvider() {
             )
             views.setOnClickPendingIntent(R.id.widget_root, pendingIntent)
 
+            val swapIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("liferoi_action", "swap_timer")
+            }
+            val swapPending = PendingIntent.getActivity(
+                context,
+                1,
+                swapIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_btn_swap, swapPending)
+
+            val vibeIntent = Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra("liferoi_action", "vibe_check")
+            }
+            val vibePending = PendingIntent.getActivity(
+                context,
+                2,
+                vibeIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            views.setOnClickPendingIntent(R.id.widget_btn_vibe, vibePending)
+
             appWidgetManager.updateAppWidget(appWidgetId, views)
         }
     }

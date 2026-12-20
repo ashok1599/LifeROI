@@ -8,7 +8,8 @@ import '../models/stay_point.dart';
 import '../models/transit_leg.dart';
 import '../providers/life_roi_provider.dart';
 import '../services/activity_suggestions_service.dart';
-import '../services/calendar_service.dart';
+import '../services/app_update_service.dart';
+import '../services/mystery_place_service.dart';
 import '../services/place_activity_service.dart';
 import '../widgets/journal_stories_bar.dart';
 import '../widgets/vibe_check_sheet.dart';
@@ -91,25 +92,54 @@ class _TimelineScreenState extends State<TimelineScreen> {
                   },
                 ),
               ),
-              const SizedBox(height: 14),
-              if (provider.nextFreeGap != null) ...[
-                _FreeGapBanner(
-                  gap: provider.nextFreeGap!,
-                  onStartSwap: () {
-                    final idea = ActivitySuggestionsService.instance
-                        .suggestionsForMaxMinutes(
-                          provider.nextFreeGap!.durationMinutes,
-                        )
-                        .last;
-                    Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => SwapTimerScreen(suggestion: idea),
+              const SizedBox(height: 10),
+              if (provider.pendingUpdate != null) ...[
+                _UpdateAvailableBanner(
+                  release: provider.pendingUpdate!,
+                  onDismiss: provider.dismissPendingUpdate,
+                ),
+                const SizedBox(height: 10),
+              ],
+              _LiveMovementBar(
+                transitLabel: provider.liveTransitLabel,
+                onPingGps: () async {
+                  final ok = await provider.pingGpsNow();
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          ok
+                              ? 'GPS refreshed from live satellites'
+                              : 'Enable location permission to ping GPS',
+                        ),
                       ),
                     );
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
+              if (provider.mysteryClusters.isNotEmpty) ...[
+                _MysteryClusterCard(
+                  cluster: provider.mysteryClusters.first,
+                  onClaim: (bucket) async {
+                    final cluster = provider.mysteryClusters.first;
+                    await provider.claimMysteryCluster(
+                      cluster: cluster,
+                      placeName: cluster.suggestedName,
+                      bucket: bucket,
+                    );
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Saved "${cluster.suggestedName}" (${cluster.visitCount} visits)',
+                          ),
+                        ),
+                      );
+                    }
                   },
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
               ],
               if (untagged.isNotEmpty) ...[
                 _UntaggedSpotCard(
@@ -233,6 +263,8 @@ class _TimelineScreenState extends State<TimelineScreen> {
             },
             onAddCustomActivity: (s) =>
                 _showAddActivityDialog(context, provider, s),
+            onRenameStay: (s) => _showRenameStayDialog(context, provider, s),
+            onDeleteStay: (s) => _confirmDeleteStay(context, provider, s),
           ),
         );
       }
@@ -450,48 +482,65 @@ class _TimelineScreenState extends State<TimelineScreen> {
   }
 }
 
-class _FreeGapBanner extends StatelessWidget {
-  final CalendarFreeGap gap;
-  final VoidCallback onStartSwap;
+class _MysteryClusterCard extends StatelessWidget {
+  final MysteryCluster cluster;
+  final ValueChanged<LifeBucket> onClaim;
 
-  const _FreeGapBanner({required this.gap, required this.onStartSwap});
+  const _MysteryClusterCard({
+    required this.cluster,
+    required this.onClaim,
+  });
 
   @override
   Widget build(BuildContext context) {
-    final fmt = DateFormat('h:mm a');
+    final hrs = (cluster.totalMinutes / 60.0).toStringAsFixed(1);
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF14242B), Color(0xFF121622)],
+          colors: [Color(0xFF1A172B), Color(0xFF121622)],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
         borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFF3B82F6).withOpacity(0.35)),
+        border: Border.all(color: const Color(0xFFA78BFA).withOpacity(0.4)),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.event_available_rounded, color: Color(0xFF60A5FA)),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Open Window Today',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+          Row(
+            children: [
+              const Icon(Icons.auto_awesome_rounded,
+                  color: Color(0xFFA78BFA), size: 18),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Frequent Spot · ${cluster.visitCount} visits (${hrs}h)',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
+                    color: Color(0xFFA78BFA),
+                  ),
                 ),
-                Text(
-                  '${fmt.format(gap.start)} – ${fmt.format(gap.end)} (${gap.durationMinutes}m free)',
-                  style: const TextStyle(fontSize: 12, color: Colors.white70),
-                ),
-              ],
-            ),
+              ),
+            ],
           ),
-          FilledButton.tonal(
-            onPressed: onStartSwap,
-            child: const Text('Use It'),
+          const SizedBox(height: 6),
+          Text(
+            'Save "${cluster.suggestedName}" as:',
+            style: const TextStyle(fontSize: 13, color: Colors.white70),
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: LifeBucket.coreBuckets.map((bucket) {
+              return ActionChip(
+                avatar: Icon(bucket.icon, size: 15, color: bucket.color),
+                label: Text(bucket.shortLabel),
+                onPressed: () => onClaim(bucket),
+              );
+            }).toList(),
           ),
         ],
       ),
@@ -725,6 +774,8 @@ class _ClubbedStayCard extends StatefulWidget {
   final void Function(StayPoint stay, MoodRating mood) onSelectMood;
   final void Function(StayPoint stay, String activity) onToggleActivity;
   final ValueChanged<StayPoint> onAddCustomActivity;
+  final ValueChanged<StayPoint>? onRenameStay;
+  final ValueChanged<StayPoint>? onDeleteStay;
 
   const _ClubbedStayCard({
     required this.sessions,
@@ -735,6 +786,8 @@ class _ClubbedStayCard extends StatefulWidget {
     required this.onSelectMood,
     required this.onToggleActivity,
     required this.onAddCustomActivity,
+    this.onRenameStay,
+    this.onDeleteStay,
   });
 
   @override
@@ -922,13 +975,41 @@ class _ClubbedStayCardState extends State<_ClubbedStayCard> {
                       ],
                     ),
                     const SizedBox(width: 4),
-                    Icon(
-                      _expanded
-                          ? Icons.expand_less_rounded
-                          : Icons.expand_more_rounded,
-                      size: 18,
-                      color: Colors.white54,
-                    ),
+                    if (widget.onRenameStay != null ||
+                        widget.onDeleteStay != null)
+                      PopupMenuButton<String>(
+                        padding: EdgeInsets.zero,
+                        iconSize: 18,
+                        icon: const Icon(
+                          Icons.more_vert_rounded,
+                          color: Colors.white54,
+                        ),
+                        onSelected: (action) {
+                          if (action == 'rename') {
+                            widget.onRenameStay?.call(activeStay);
+                          } else if (action == 'delete') {
+                            widget.onDeleteStay?.call(activeStay);
+                          }
+                        },
+                        itemBuilder: (_) => const [
+                          PopupMenuItem(
+                            value: 'rename',
+                            child: Text('Rename Spot'),
+                          ),
+                          PopupMenuItem(
+                            value: 'delete',
+                            child: Text('Delete Stay'),
+                          ),
+                        ],
+                      )
+                    else
+                      Icon(
+                        _expanded
+                            ? Icons.expand_less_rounded
+                            : Icons.expand_more_rounded,
+                        size: 18,
+                        color: Colors.white54,
+                      ),
                   ],
                 ),
               ),
@@ -1153,6 +1234,65 @@ String _formatDuration(Duration d) {
   return '${h}h ${m}m';
 }
 
+  Future<void> _showRenameStayDialog(
+    BuildContext context,
+    LifeRoiProvider provider,
+    StayPoint stay,
+  ) async {
+    final ctrl = TextEditingController(text: stay.placeLabel);
+    final updated = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Rename Spot'),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(labelText: 'Place Name'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, ctrl.text),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (updated != null && updated.trim().isNotEmpty) {
+      await provider.renameStay(stay, updated);
+    }
+  }
+
+  Future<void> _confirmDeleteStay(
+    BuildContext context,
+    LifeRoiProvider provider,
+    StayPoint stay,
+  ) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Stay?'),
+        content: Text('Remove "${stay.placeLabel}" from your Timeline?'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await provider.deleteStay(stay.id);
+    }
+  }
+
 class _EmptyTimeline extends StatelessWidget {
   final VoidCallback onLoadDemo;
 
@@ -1181,6 +1321,128 @@ class _EmptyTimeline extends StatelessWidget {
             onPressed: onLoadDemo,
             icon: const Icon(Icons.auto_awesome),
             label: const Text('Load 7-Day Demo Data'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _LiveMovementBar extends StatelessWidget {
+  final String? transitLabel;
+  final VoidCallback onPingGps;
+
+  const _LiveMovementBar({
+    required this.transitLabel,
+    required this.onPingGps,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        if (transitLabel != null)
+          Expanded(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              decoration: BoxDecoration(
+                color: const Color(0xFF22F3A8).withOpacity(0.14),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: const Color(0xFF22F3A8).withOpacity(0.45),
+                ),
+              ),
+              child: Text(
+                transitLabel!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF22F3A8),
+                ),
+              ),
+            ),
+          )
+        else
+          const Expanded(
+            child: Text(
+              'GPS Auto-Pilot active',
+              style: TextStyle(fontSize: 11, color: Colors.white54),
+            ),
+          ),
+        const SizedBox(width: 8),
+        OutlinedButton.icon(
+          onPressed: onPingGps,
+          icon: const Icon(Icons.gps_fixed_rounded, size: 14),
+          label: const Text('Ping GPS', style: TextStyle(fontSize: 11)),
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+            minimumSize: Size.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _UpdateAvailableBanner extends StatelessWidget {
+  final AppReleaseInfo release;
+  final VoidCallback onDismiss;
+
+  const _UpdateAvailableBanner({
+    required this.release,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: const Color(0xFF8B5CF6).withOpacity(0.16),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: const Color(0xFF8B5CF6).withOpacity(0.45)),
+      ),
+      child: Row(
+        children: [
+          const Icon(
+            Icons.system_update_rounded,
+            size: 18,
+            color: Color(0xFFC4B5FD),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Text(
+              'TimeLine v${release.version} ready (${release.formattedSizeMb} MB)',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+          ),
+          TextButton(
+            onPressed: () async {
+              final res =
+                  await AppUpdateService.instance.downloadAndInstall(release);
+              if (context.mounted && !res.ok && res.error != null) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(res.error!)),
+                );
+              }
+            },
+            style: TextButton.styleFrom(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              minimumSize: Size.zero,
+              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            ),
+            child: const Text('Update', style: TextStyle(fontSize: 12)),
+          ),
+          IconButton(
+            icon: const Icon(Icons.close_rounded, size: 16),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(),
+            onPressed: onDismiss,
           ),
         ],
       ),

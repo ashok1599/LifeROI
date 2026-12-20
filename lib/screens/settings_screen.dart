@@ -7,12 +7,14 @@ import '../providers/life_roi_provider.dart';
 import '../services/api_gateway_client.dart';
 import '../services/app_update_service.dart';
 import '../services/auth_service.dart';
-import '../services/calendar_service.dart';
+import '../services/biometric_privacy_service.dart';
 import '../services/firestore_sync_service.dart';
 import '../services/gemini_insights_service.dart';
 import '../services/if_then_rule_service.dart';
 import '../services/notification_service.dart';
+import '../services/sync_orchestrator.dart';
 import '../services/usage_stats_service.dart';
+import '../services/wifi_awareness_service.dart';
 import 'saved_places_screen.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -31,6 +33,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _firestoreEnabled = true;
   bool _biometricEnabled = false;
   bool _biometricAvailable = false;
+  bool _sensitiveLockEnabled = false;
+  bool _wifiSaverEnabled = true;
+  String? _currentWifiSsid;
+  int _pendingSyncCount = 0;
   bool _dailyReminders = true;
   bool? _gatewayHealthy;
   String? _firestoreStatus;
@@ -39,7 +45,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   IfThenRule _ifThenRule = IfThenRule.defaultRule;
   SocialUsageSummary _usageSummary =
       const SocialUsageSummary(hasPermission: false);
-  bool _calendarAllowed = false;
   bool _batteryAllowed = false;
   bool _notificationsAllowed = false;
   late final AppLifecycleListener _lifecycleListener;
@@ -52,6 +57,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadGateway();
     _loadFirestore();
     _loadBiometrics();
+    _loadSensitiveAndWifi();
     _loadDailyReminders();
     _loadIfThenRule();
     _loadNickname();
@@ -61,7 +67,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _refreshPermissions() async {
     try {
       final usage = await UsageStatsService.instance.getSocialUsageSummary();
-      final cal = await CalendarService.instance.hasPermission();
       var bat = false;
       var notif = false;
       try {
@@ -71,7 +76,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       if (mounted) {
         setState(() {
           _usageSummary = usage;
-          _calendarAllowed = cal;
           _batteryAllowed = bat;
           _notificationsAllowed = notif;
         });
@@ -129,6 +133,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _loadDailyReminders() async {
     final enabled = await NotificationService.instance.isDailyCheckInsEnabled();
     if (mounted) setState(() => _dailyReminders = enabled);
+  }
+
+  Future<void> _loadSensitiveAndWifi() async {
+    final lock = await BiometricPrivacyService.instance.isLockEnabled();
+    final wifiOn = await WifiAwarenessService.instance.isEnabled();
+    final ssid = await WifiAwarenessService.instance.getCurrentSsid();
+    await SyncOrchestrator.instance.refreshPendingCount();
+    if (mounted) {
+      setState(() {
+        _sensitiveLockEnabled = lock;
+        _wifiSaverEnabled = wifiOn;
+        _currentWifiSsid = ssid;
+        _pendingSyncCount = SyncOrchestrator.instance.pendingCount;
+      });
+    }
   }
 
   @override
@@ -214,35 +233,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   granted: _usageSummary.hasPermission,
                   onPressed: () =>
                       UsageStatsService.instance.openUsageSettings(),
-                ),
-              ),
-              const Divider(height: 1, color: Colors.white10),
-              ListTile(
-                leading: const Icon(Icons.calendar_month_rounded),
-                title: const Text('Calendar'),
-                subtitle: Text(
-                  _calendarAllowed
-                      ? 'Enabled · Label meetings & find free time'
-                      : 'Disabled · Label meetings & find open free time',
-                ),
-                trailing: _PermissionStatusButton(
-                  granted: _calendarAllowed,
-                  onPressed: () async {
-                    final granted =
-                        await CalendarService.instance.requestPermission();
-                    await _refreshPermissions();
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            granted
-                                ? 'Calendar connected'
-                                : 'Calendar permission not granted',
-                          ),
-                        ),
-                      );
-                    }
-                  },
                 ),
               ),
               const Divider(height: 1, color: Colors.white10),
@@ -491,6 +481,105 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           setState(() => _biometricEnabled = val);
                         }
                       },
+              ),
+              const Divider(height: 1, color: Colors.white10),
+              SwitchListTile(
+                secondary: const Icon(Icons.shield_outlined),
+                title: const Text('Lock Map, Mirror & Ask'),
+                subtitle: const Text(
+                  'Require biometrics/PIN to open private insights',
+                ),
+                value: _sensitiveLockEnabled,
+                onChanged: (val) async {
+                  await BiometricPrivacyService.instance.setLockEnabled(val);
+                  if (mounted) setState(() => _sensitiveLockEnabled = val);
+                },
+              ),
+              const Divider(height: 1, color: Colors.white10),
+              SwitchListTile(
+                secondary: const Icon(Icons.wifi_rounded),
+                title: const Text('Wi-Fi Battery Saver'),
+                subtitle: Text(
+                  _currentWifiSsid != null
+                      ? 'Connected: $_currentWifiSsid · Skip GPS on known Wi-Fi'
+                      : 'Pause high-accuracy GPS when on a bound place Wi-Fi',
+                ),
+                value: _wifiSaverEnabled,
+                onChanged: (val) async {
+                  await WifiAwarenessService.instance.setEnabled(val);
+                  if (mounted) setState(() => _wifiSaverEnabled = val);
+                },
+              ),
+              if (_currentWifiSsid != null && provider.knownPlaces.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.link_rounded),
+                  title: Text('Bind "$_currentWifiSsid" to a Place'),
+                  subtitle: const Text(
+                    'Tap to link this Wi-Fi to Home or Work for zero-drain stays',
+                  ),
+                  onTap: () async {
+                    final chosen = await showDialog<String>(
+                      context: context,
+                      builder: (ctx) => SimpleDialog(
+                        title: Text('Bind "$_currentWifiSsid" to:'),
+                        children: provider.knownPlaces
+                            .map(
+                              (p) => SimpleDialogOption(
+                                onPressed: () => Navigator.pop(ctx, p.id),
+                                child: Text('${p.name} (${p.bucket.shortLabel})'),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    );
+                    if (chosen != null) {
+                      await WifiAwarenessService.instance.bindWifiToPlace(
+                        chosen,
+                        _currentWifiSsid!,
+                      );
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text('Bound $_currentWifiSsid to place'),
+                          ),
+                        );
+                      }
+                    }
+                  },
+                ),
+              const Divider(height: 1, color: Colors.white10),
+              ListTile(
+                leading: const Icon(Icons.sync_rounded),
+                title: const Text('Offline Sync Outbox'),
+                subtitle: Text(
+                  _pendingSyncCount == 0
+                      ? 'All local edits synced'
+                      : '$_pendingSyncCount pending edits queued',
+                ),
+                trailing: TextButton(
+                  onPressed: () async {
+                    final messenger = ScaffoldMessenger.of(context);
+                    final flushed =
+                        await SyncOrchestrator.instance.flushPending();
+                    await SyncOrchestrator.instance.refreshPendingCount();
+                    if (mounted) {
+                      setState(() {
+                        _pendingSyncCount =
+                            SyncOrchestrator.instance.pendingCount;
+                      });
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            flushed > 0
+                                ? 'Synced $flushed queued items'
+                                : 'Sync queue checked',
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                  child: const Text('Sync Now'),
+                ),
               ),
             ],
           ),

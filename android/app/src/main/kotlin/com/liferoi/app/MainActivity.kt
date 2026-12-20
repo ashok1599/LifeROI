@@ -4,19 +4,62 @@ import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Process
 import android.provider.Settings
 import androidx.core.content.FileProvider
-import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 
-class MainActivity : FlutterActivity() {
+class MainActivity : FlutterFragmentActivity() {
+    private var pendingAction: String? = null
+    private var deepLinkChannel: MethodChannel? = null
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val action = intent.getStringExtra("liferoi_action")
+        if (!action.isNullOrBlank()) {
+            pendingAction = action
+            deepLinkChannel?.invokeMethod("onAction", action)
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        pendingAction = intent?.getStringExtra("liferoi_action")
+
+        deepLinkChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.liferoi.app/deep_link"
+        ).apply {
+            setMethodCallHandler { call, result ->
+                if (call.method == "consumePendingAction") {
+                    val action = pendingAction
+                    pendingAction = null
+                    result.success(action)
+                } else {
+                    result.notImplemented()
+                }
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.liferoi.app/wifi"
+        ).setMethodCallHandler { call, result ->
+            if (call.method == "getCurrentSsid") {
+                result.success(getConnectedWifiSsid())
+            } else {
+                result.notImplemented()
+            }
+        }
 
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -185,5 +228,25 @@ class MainActivity : FlutterActivity() {
             }
         }
         return (totalMs / 60000L).toInt()
+    }
+
+    private fun getConnectedWifiSsid(): String? {
+        return try {
+            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            val network = cm.activeNetwork ?: return null
+            val caps = cm.getNetworkCapabilities(network) ?: return null
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return null
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            @Suppress("DEPRECATION")
+            val info = wm.connectionInfo ?: return null
+            val ssid = info.ssid?.replace("\"", "")?.trim()
+            if (ssid.isNullOrEmpty() || ssid.equals("<unknown ssid>", ignoreCase = true)) {
+                null
+            } else {
+                ssid
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 }

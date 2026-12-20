@@ -22,6 +22,8 @@ class DuoPartner {
   final String? latestVibeLabel;
   final String? latestVibeNote;
   final DateTime? latestVibeAt;
+  final String? liveStatus;
+  final DateTime? liveStatusAt;
   final DateTime updatedAt;
 
   const DuoPartner({
@@ -37,8 +39,16 @@ class DuoPartner {
     this.latestVibeLabel,
     this.latestVibeNote,
     this.latestVibeAt,
+    this.liveStatus,
+    this.liveStatusAt,
     required this.updatedAt,
   });
+
+  bool get hasLiveStatus =>
+      liveStatus != null &&
+      liveStatus!.trim().isNotEmpty &&
+      (liveStatusAt == null ||
+          DateTime.now().difference(liveStatusAt!).inMinutes < 120);
 
   bool get hasRecentVibe =>
       latestVibeLabel != null &&
@@ -66,6 +76,8 @@ class DuoPartner {
         if (latestVibeNote != null && latestVibeNote!.isNotEmpty)
           'vn': latestVibeNote,
         if (latestVibeAt != null) 'vt': latestVibeAt!.toIso8601String(),
+        if (liveStatus != null && liveStatus!.isNotEmpty) 'ls': liveStatus,
+        if (liveStatusAt != null) 'lst': liveStatusAt!.toIso8601String(),
         'u': updatedAt.toIso8601String(),
       };
 
@@ -94,6 +106,8 @@ class DuoPartner {
       latestVibeLabel: json['vl'] as String?,
       latestVibeNote: json['vn'] as String?,
       latestVibeAt: DateTime.tryParse((json['vt'] as String?) ?? ''),
+      liveStatus: json['ls'] as String?,
+      liveStatusAt: DateTime.tryParse((json['lst'] as String?) ?? ''),
       updatedAt:
           DateTime.tryParse((json['u'] as String?) ?? '') ?? DateTime.now(),
     );
@@ -540,5 +554,42 @@ class DuoService {
       pending.add((code: code, name: name.isEmpty ? 'Friend' : name));
     }
     return pending;
+  }
+
+  /// Publishes a lightweight live activity status (e.g. "In 15m Swap Timer").
+  Future<void> publishLiveStatus({
+    required String myCode,
+    String? status,
+  }) async {
+    final cleanCode = myCode.trim().toUpperCase();
+    if (cleanCode.isEmpty) return;
+    await FirestoreSyncService.instance.publishDuoProfile(cleanCode, {
+      'ls': status?.trim() ?? '',
+      'lst': DateTime.now().toIso8601String(),
+      'u': DateTime.now().toIso8601String(),
+    });
+  }
+
+  /// Real-time stream of a partner's DuoProfile updates.
+  Stream<DuoPartner?> watchPartnerPresence(String partnerCode) {
+    final clean = partnerCode.trim().toUpperCase();
+    if (clean.isEmpty) return const Stream.empty();
+    return FirestoreSyncService.instance
+        .watchDuoProfile(clean)
+        .map((data) => data == null ? null : DuoPartner.fromJson(data));
+  }
+
+  /// Real-time stream of incoming nudges addressed to [myCode].
+  Stream<({String from, DateTime at})?> watchIncomingNudges(String myCode) {
+    final clean = myCode.trim().toUpperCase();
+    if (clean.isEmpty) return const Stream.empty();
+    return FirestoreSyncService.instance.watchDuoProfile(clean).map((data) {
+      if (data == null) return null;
+      final from = data['lastNudgeFrom'] as String?;
+      final at = DateTime.tryParse((data['lastNudgeAt'] as String?) ?? '');
+      if (from == null || from.isEmpty || at == null) return null;
+      if (DateTime.now().difference(at).inHours >= 24) return null;
+      return (from: from, at: at);
+    });
   }
 }

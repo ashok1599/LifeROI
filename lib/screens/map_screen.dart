@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
@@ -22,6 +23,10 @@ class _MapScreenState extends State<MapScreen> {
   LifeBucket? _selectedBucket;
   StayPoint? _selectedStay;
   LatLng? _currentLatLng;
+  bool _replayMode = false;
+  bool _isPlaying = false;
+  int _replayIndex = 0;
+  Timer? _replayTimer;
 
   @override
   void initState() {
@@ -41,7 +46,7 @@ class _MapScreenState extends State<MapScreen> {
         _mapController.move(pos, 14.0);
       }
       final fresh = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
+        desiredAccuracy: LocationAccuracy.high,
         timeLimit: const Duration(seconds: 10),
       );
       if (mounted) {
@@ -58,8 +63,41 @@ class _MapScreenState extends State<MapScreen> {
 
   @override
   void dispose() {
+    _replayTimer?.cancel();
     _mapController.dispose();
     super.dispose();
+  }
+
+  void _togglePlay(List<StayPoint> chronoStays) {
+    if (chronoStays.isEmpty) return;
+    if (_isPlaying) {
+      _replayTimer?.cancel();
+      setState(() => _isPlaying = false);
+      return;
+    }
+    setState(() {
+      _replayMode = true;
+      _isPlaying = true;
+      if (_replayIndex >= chronoStays.length - 1) {
+        _replayIndex = 0;
+      }
+    });
+    _focusReplayStay(chronoStays[_replayIndex]);
+    _replayTimer = Timer.periodic(const Duration(milliseconds: 1200), (_) {
+      if (!mounted) return;
+      if (_replayIndex >= chronoStays.length - 1) {
+        _replayTimer?.cancel();
+        setState(() => _isPlaying = false);
+        return;
+      }
+      setState(() => _replayIndex++);
+      _focusReplayStay(chronoStays[_replayIndex]);
+    });
+  }
+
+  void _focusReplayStay(StayPoint stay) {
+    setState(() => _selectedStay = stay);
+    _mapController.move(LatLng(stay.latitude, stay.longitude), 14.5);
   }
 
   @override
@@ -84,6 +122,16 @@ class _MapScreenState extends State<MapScreen> {
 
         final points =
             stays.map((s) => LatLng(s.latitude, s.longitude)).toList();
+        final chronoStays = stays.reversed.toList();
+        final clampedReplayIdx = chronoStays.isEmpty
+            ? 0
+            : _replayIndex.clamp(0, chronoStays.length - 1);
+        final replayPoints = _replayMode && chronoStays.isNotEmpty
+            ? chronoStays
+                .sublist(0, clampedReplayIdx + 1)
+                .map((s) => LatLng(s.latitude, s.longitude))
+                .toList()
+            : const <LatLng>[];
 
         return Stack(
           children: [
@@ -108,9 +156,15 @@ class _MapScreenState extends State<MapScreen> {
                     polylines: [
                       Polyline(
                         points: points,
-                        strokeWidth: 3.0,
-                        color: Colors.white54,
+                        strokeWidth: _replayMode ? 2.0 : 3.0,
+                        color: _replayMode ? Colors.white24 : Colors.white54,
                       ),
+                      if (replayPoints.length > 1)
+                        Polyline(
+                          points: replayPoints,
+                          strokeWidth: 4.5,
+                          color: const Color(0xFF22F3A8),
+                        ),
                     ],
                   ),
                 MarkerLayer(
@@ -261,13 +315,39 @@ class _MapScreenState extends State<MapScreen> {
             Positioned(
               right: 16,
               bottom: _selectedStay != null ? 156 : 16,
-              child: FloatingActionButton.small(
-                heroTag: 'map_recenter',
-                tooltip: 'Recenter on latest stop',
-                onPressed: () {
-                  _mapController.move(center, 13.5);
-                },
-                child: const Icon(Icons.my_location_rounded),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FloatingActionButton.small(
+                    heroTag: 'map_ping_gps',
+                    tooltip: 'Ping GPS now',
+                    onPressed: () async {
+                      final ok = await provider.pingGpsNow();
+                      await _loadCurrentLocation();
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              ok
+                                  ? 'Live GPS updated'
+                                  : 'Enable location permission to ping GPS',
+                            ),
+                          ),
+                        );
+                      }
+                    },
+                    child: const Icon(Icons.gps_fixed_rounded),
+                  ),
+                  const SizedBox(height: 8),
+                  FloatingActionButton.small(
+                    heroTag: 'map_recenter',
+                    tooltip: 'Recenter on latest stop',
+                    onPressed: () {
+                      _mapController.move(center, 13.5);
+                    },
+                    child: const Icon(Icons.my_location_rounded),
+                  ),
+                ],
               ),
             ),
             if (_selectedStay != null)
@@ -279,6 +359,98 @@ class _MapScreenState extends State<MapScreen> {
                   stay: _selectedStay!,
                   onClose: () => setState(() => _selectedStay = null),
                 ),
+              ),
+            if (chronoStays.length > 1)
+              Positioned(
+                bottom: _selectedStay != null ? 118 : 16,
+                left: 12,
+                right: 12,
+                child: _replayMode
+                    ? Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF121622).withOpacity(0.95),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: const Color(0xFF22F3A8).withOpacity(0.4),
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            IconButton(
+                              icon: Icon(
+                                _isPlaying
+                                    ? Icons.pause_circle_filled_rounded
+                                    : Icons.play_circle_filled_rounded,
+                                color: const Color(0xFF22F3A8),
+                                size: 30,
+                              ),
+                              onPressed: () => _togglePlay(chronoStays),
+                              tooltip: _isPlaying ? 'Pause' : 'Play',
+                            ),
+                            Expanded(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Time Travel · ${DateFormat('MMM d, h:mm a').format(chronoStays[clampedReplayIdx].startTime)}',
+                                    style: const TextStyle(
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                      color: Colors.white70,
+                                    ),
+                                  ),
+                                  Slider(
+                                    value: clampedReplayIdx.toDouble(),
+                                    min: 0,
+                                    max: (chronoStays.length - 1).toDouble(),
+                                    divisions: chronoStays.length - 1,
+                                    activeColor: const Color(0xFF22F3A8),
+                                    onChanged: (v) {
+                                      _replayTimer?.cancel();
+                                      final idx = v.round();
+                                      setState(() {
+                                        _isPlaying = false;
+                                        _replayIndex = idx;
+                                      });
+                                      _focusReplayStay(chronoStays[idx]);
+                                    },
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: const Icon(Icons.close_rounded, size: 18),
+                              onPressed: () {
+                                _replayTimer?.cancel();
+                                setState(() {
+                                  _replayMode = false;
+                                  _isPlaying = false;
+                                });
+                              },
+                            ),
+                          ],
+                        ),
+                      )
+                    : Align(
+                        alignment: Alignment.centerRight,
+                        child: FilledButton.tonalIcon(
+                          onPressed: () {
+                            setState(() {
+                              _replayMode = true;
+                              _replayIndex = 0;
+                            });
+                            _focusReplayStay(chronoStays.first);
+                          },
+                          icon: const Icon(Icons.history_toggle_off_rounded,
+                              size: 18),
+                          label: const Text('Time Travel'),
+                        ),
+                      ),
               ),
           ],
         );

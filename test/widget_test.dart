@@ -12,15 +12,17 @@ import 'package:life_roi/screens/timeline_screen.dart';
 import 'package:life_roi/screens/weekly_digest_screen.dart';
 import 'package:life_roi/services/activity_suggestions_service.dart';
 import 'package:life_roi/services/app_update_service.dart';
-import 'package:life_roi/services/calendar_service.dart';
+import 'package:life_roi/services/biometric_privacy_service.dart';
 import 'package:life_roi/services/duo_service.dart';
 import 'package:life_roi/services/gamification_service.dart';
 import 'package:life_roi/services/home_widget_service.dart';
 import 'package:life_roi/services/if_then_rule_service.dart';
+import 'package:life_roi/services/mystery_place_service.dart';
 import 'package:life_roi/services/place_activity_service.dart';
 import 'package:life_roi/services/reclaim_log_service.dart';
 import 'package:life_roi/services/usage_stats_service.dart';
 import 'package:life_roi/services/vibe_check_service.dart';
+import 'package:life_roi/services/wifi_awareness_service.dart';
 import 'package:life_roi/widgets/journal_stories_bar.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -222,29 +224,6 @@ void main() {
       DuoService.extractCode('My code is roi-ab12cd!'),
       equals('ROI-AB12CD'),
     );
-  });
-
-  test('CalendarService.computeFreeGaps finds open 30m+ windows', () {
-    final now = DateTime(2026, 12, 20, 14, 0);
-    final dayEnd = DateTime(2026, 12, 20, 22, 0);
-    final gaps = CalendarService.computeFreeGaps(
-      now: now,
-      dayEnd: dayEnd,
-      busyIntervals: [
-        (
-          start: DateTime(2026, 12, 20, 14, 0),
-          end: DateTime(2026, 12, 20, 15, 30),
-        ),
-        (
-          start: DateTime(2026, 12, 20, 16, 15),
-          end: DateTime(2026, 12, 20, 18, 0),
-        ),
-      ],
-    );
-
-    expect(gaps.length, 2);
-    expect(gaps.first.durationMinutes, 45);
-    expect(gaps.first.start, DateTime(2026, 12, 20, 15, 30));
   });
 
   test('HomeWidgetService stores widget summary in SharedPreferences',
@@ -720,5 +699,78 @@ void main() {
     await tester.tap(find.byIcon(Icons.chevron_right_rounded));
     await tester.pumpAndSettle();
     expect(find.text('WEEKLY RHYTHM'), findsOneWidget);
+  });
+
+  test('MysteryPlaceService clusters repeated unlabeled visits within 80m',
+      () {
+    final now = DateTime(2026, 12, 20, 10, 0);
+    final stays = [
+      StayPoint(
+        id: 'm1',
+        placeLabel: '12th Main Rd',
+        bucket: LifeBucket.untagged,
+        latitude: 12.9716,
+        longitude: 77.5946,
+        address: 'Third Wave Coffee, Indiranagar',
+        startTime: now.subtract(const Duration(days: 2)),
+        endTime: now.subtract(const Duration(days: 2)).add(
+              const Duration(minutes: 45),
+            ),
+      ),
+      StayPoint(
+        id: 'm2',
+        placeLabel: '12th Main Rd',
+        bucket: LifeBucket.untagged,
+        latitude: 12.9717,
+        longitude: 77.5947,
+        address: 'Third Wave Coffee, Indiranagar',
+        startTime: now.subtract(const Duration(days: 1)),
+        endTime: now.subtract(const Duration(days: 1)).add(
+              const Duration(minutes: 30),
+            ),
+      ),
+    ];
+
+    final clusters = MysteryPlaceService.instance.findMysteryClusters(stays);
+    expect(clusters.length, 1);
+    expect(clusters.first.visitCount, 2);
+    expect(clusters.first.totalMinutes, 75);
+    expect(clusters.first.suggestedName, 'Third Wave Coffee');
+  });
+
+  test('WifiAwarenessService stores and removes place-to-SSID bindings',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    await WifiAwarenessService.instance.bindWifiToPlace('home-1', '"MyHomeWiFi"');
+    final bindings = await WifiAwarenessService.instance.getBindings();
+    expect(bindings['home-1'], 'MyHomeWiFi');
+
+    await WifiAwarenessService.instance.unbindPlace('home-1');
+    final after = await WifiAwarenessService.instance.getBindings();
+    expect(after.containsKey('home-1'), isFalse);
+  });
+
+  test('BiometricPrivacyService persists lock preference', () async {
+    SharedPreferences.setMockInitialValues({});
+    expect(await BiometricPrivacyService.instance.isLockEnabled(), isFalse);
+    await BiometricPrivacyService.instance.setLockEnabled(true);
+    expect(await BiometricPrivacyService.instance.isLockEnabled(), isTrue);
+  });
+
+  test('DuoPartner serializes and restores liveStatus', () {
+    final partner = DuoPartner(
+      code: 'ROI-LIVE12',
+      name: 'Maya',
+      level: 4,
+      levelTitle: 'Architect',
+      streakDays: 7,
+      reclaimedMinutes: 180,
+      liveStatus: 'In 15m Swap Timer',
+      liveStatusAt: DateTime.now(),
+      updatedAt: DateTime.now(),
+    );
+    final restored = DuoPartner.fromJson(partner.toJson());
+    expect(restored.liveStatus, 'In 15m Swap Timer');
+    expect(restored.hasLiveStatus, isTrue);
   });
 }

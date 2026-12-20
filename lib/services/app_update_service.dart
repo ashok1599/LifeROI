@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class AppReleaseInfo {
   final String version;
@@ -46,6 +47,25 @@ class AppUpdateService {
   static const MethodChannel _channel = MethodChannel('com.liferoi.app/updater');
   static const String _latestReleaseApi =
       'https://api.github.com/repos/ashok1599/LifeROI/releases/latest';
+  static const String _lastCheckPref = 'app_update_last_check_v1';
+
+  /// Silently checks GitHub Releases at most once every 24 hours.
+  Future<AppUpdateCheckResult?> checkForUpdateIfDue() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final lastIso = prefs.getString(_lastCheckPref);
+      if (lastIso != null) {
+        final last = DateTime.tryParse(lastIso);
+        if (last != null && DateTime.now().difference(last).inHours < 24) {
+          return null;
+        }
+      }
+      await prefs.setString(_lastCheckPref, DateTime.now().toIso8601String());
+      return checkForUpdate();
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<String> getInstalledVersion() async {
     try {

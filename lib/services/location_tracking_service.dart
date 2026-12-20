@@ -8,13 +8,13 @@ import 'package:uuid/uuid.dart';
 import '../models/life_bucket.dart';
 import '../models/stay_point.dart';
 import '../models/transit_leg.dart';
-import 'calendar_service.dart';
 import 'database_service.dart';
 import 'geo_math.dart';
 import 'geocoding_service.dart';
 import 'if_then_rule_service.dart';
 import 'notification_service.dart';
 import 'smart_defaults_service.dart';
+import 'wifi_awareness_service.dart';
 
 /// Manages passive background GPS tracking, stay-point detection (>10m within ~50m),
 /// transit leg recording, and 1-tap mood check-in triggers.
@@ -23,6 +23,8 @@ class LocationTrackingService {
   static final LocationTrackingService instance = LocationTrackingService._();
 
   static const _uuid = Uuid();
+  static Future<void> _pingQueue = Future<void>.value();
+  static const double _ongoingDepartureRadiusMeters = 100.0;
   bool _isRunning = false;
 
   bool get isRunning => _isRunning;
@@ -36,13 +38,12 @@ class LocationTrackingService {
   }
 
   /// 1-tap setup: starts tracking immediately once location is granted,
-  /// then requests notification and calendar permissions without blocking.
+  /// then requests notification permissions without blocking.
   Future<bool> enableAutoPilot() async {
     final locOk = await requestLocationPermissions();
     if (!locOk) return false;
     await startTracking();
     unawaited(NotificationService.instance.requestPermissions());
-    unawaited(CalendarService.instance.requestPermission());
     return true;
   }
 
@@ -90,6 +91,28 @@ class LocationTrackingService {
     _isRunning = false;
   }
 
+  /// Grabs an immediate high-accuracy GPS fix on demand and updates stays/transit.
+  Future<({bool ok, double speedMps})> pingNow() async {
+    try {
+      final hasPerm = await hasLocationPermission();
+      if (!hasPerm) return (ok: false, speedMps: 0.0);
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 12),
+      );
+      final speed = pos.speed < 0 ? 0.0 : pos.speed;
+      await processIncomingPing(
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        speedMps: speed,
+        timestamp: DateTime.now(),
+      );
+      return (ok: true, speedMps: speed);
+    } catch (_) {
+      return (ok: false, speedMps: 0.0);
+    }
+  }
+
   @pragma('vm:entry-point')
   static Future<bool> _onIosBackground(ServiceInstance service) async {
     DartPluginRegistrant.ensureInitialized();
@@ -100,28 +123,27 @@ class LocationTrackingService {
   static void _onStart(ServiceInstance service) async {
     DartPluginRegistrant.ensureInitialized();
 
-    // Battery-smart settings: balanced power (Wi-Fi/cell over continuous GPS),
-    // 2-minute polling interval with distanceFilter: 0 so stationary stays
-    // continue receiving pings.
+    // High accuracy + 25m distance filter tracks real live movement via GPS
+    // instead of returning stale Wi-Fi/cell fixes.
     final LocationSettings locationSettings;
     if (defaultTargetPlatform == TargetPlatform.android) {
       locationSettings = AndroidSettings(
-        accuracy: LocationAccuracy.medium,
-        distanceFilter: 0,
-        intervalDuration: const Duration(minutes: 2),
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 25,
+        intervalDuration: const Duration(seconds: 45),
       );
     } else if (defaultTargetPlatform == TargetPlatform.iOS ||
         defaultTargetPlatform == TargetPlatform.macOS) {
       locationSettings = AppleSettings(
-        accuracy: LocationAccuracy.medium,
-        distanceFilter: 0,
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 25,
         pauseLocationUpdatesAutomatically: false,
         activityType: ActivityType.other,
       );
     } else {
       locationSettings = const LocationSettings(
-        accuracy: LocationAccuracy.medium,
-        distanceFilter: 0,
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 25,
       );
     }
 
@@ -134,19 +156,20 @@ class LocationTrackingService {
       );
     }
 
-    // Grab an instant cached fix first, then refine with a fresh fix.
+    // Grab a fresh high-accuracy fix on startup (fall back to cached only if needed).
     try {
-      final cached = await Geolocator.getLastKnownPosition();
-      if (cached != null) {
-        await recordPosition(cached);
-      }
       final initial = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
-        timeLimit: const Duration(seconds: 10),
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 12),
       );
       await recordPosition(initial);
     } catch (_) {
-      // Ignore if GPS is temporarily unavailable.
+      try {
+        final cached = await Geolocator.getLastKnownPosition();
+        if (cached != null) {
+          await recordPosition(cached);
+        }
+      } catch (_) {}
     }
 
     StreamSubscription<Position>? positionSub;
@@ -156,12 +179,26 @@ class LocationTrackingService {
 
     // Periodic fallback ensures stationary stays accumulate pings even if
     // the OS throttles the location stream while stationary.
+    // When connected to a Known Place's bound Wi-Fi, skip waking GPS and
+    // extend the ongoing stay directly to save battery.
     final periodicTimer = Timer.periodic(
       const Duration(minutes: 2),
       (_) async {
         try {
+          final wifiPlaceId = await WifiAwarenessService.instance
+              .getMatchedPlaceIdForCurrentWifi();
+          if (wifiPlaceId != null) {
+            final ongoing = await DatabaseService.instance.getOngoingStay();
+            if (ongoing != null && ongoing.knownPlaceId == wifiPlaceId) {
+              await DatabaseService.instance.upsertStayPoint(
+                ongoing.copyWith(endTime: DateTime.now()),
+              );
+              return;
+            }
+          }
           final pos = await Geolocator.getCurrentPosition(
-            desiredAccuracy: LocationAccuracy.medium,
+            desiredAccuracy: LocationAccuracy.high,
+            timeLimit: const Duration(seconds: 10),
           );
           await recordPosition(pos);
         } catch (_) {
@@ -180,6 +217,24 @@ class LocationTrackingService {
   /// Processes a single GPS ping: updates raw buffer, detects stay points,
   /// closes departing stays, logs transit legs, and triggers mood check-ins.
   static Future<void> processIncomingPing({
+    required double latitude,
+    required double longitude,
+    required double speedMps,
+    required DateTime timestamp,
+  }) {
+    final next = _pingQueue.then(
+      (_) => _processIncomingPingSerialized(
+        latitude: latitude,
+        longitude: longitude,
+        speedMps: speedMps,
+        timestamp: timestamp,
+      ),
+    );
+    _pingQueue = next.catchError((_) {});
+    return next;
+  }
+
+  static Future<void> _processIncomingPingSerialized({
     required double latitude,
     required double longitude,
     required double speedMps,
@@ -205,7 +260,7 @@ class LocationTrackingService {
         longitude,
       );
 
-      if (distFromStay <= GeoMath.defaultStayRadiusMeters) {
+      if (distFromStay <= _ongoingDepartureRadiusMeters) {
         // Still at the same stay point; throttle SQLite writes to once per minute.
         if (timestamp.difference(ongoing.endTime).inSeconds >= 60) {
           final updated = ongoing.copyWith(endTime: timestamp);
@@ -243,6 +298,10 @@ class LocationTrackingService {
       if (finalized.isNotableNonHome) {
         await NotificationService.instance.sendMoodCheckIn(finalized);
       }
+
+      // Prune pings belonging to the finalized stay so they cannot be
+      // re-clustered into duplicate stays on subsequent ticks.
+      await db.prunePingsBefore(timestamp);
     }
 
     // Check recent pings for a new stay cluster (>10 mins within ~50m).
@@ -254,6 +313,28 @@ class LocationTrackingService {
     );
 
     if (cluster != null) {
+      // Guard against overlapping duplicate stays at the same spot.
+      final prevStay = await db.getLatestStay();
+      if (prevStay != null &&
+          !cluster.startTime.isAfter(prevStay.endTime) &&
+          GeoMath.haversineMeters(
+                prevStay.latitude,
+                prevStay.longitude,
+                cluster.centerLat,
+                cluster.centerLon,
+              ) <=
+              120.0) {
+        final resumed = prevStay.copyWith(
+          endTime: cluster.endTime.isAfter(prevStay.endTime)
+              ? cluster.endTime
+              : prevStay.endTime,
+          isOngoing: true,
+        );
+        await db.upsertStayPoint(resumed);
+        await db.prunePingsBefore(cluster.endTime);
+        return;
+      }
+
       final knownPlaces = await db.getAllKnownPlaces();
       final matched = GeoMath.matchKnownPlace(
         cluster.centerLat,
@@ -265,23 +346,16 @@ class LocationTrackingService {
         cluster.centerLat,
         cluster.centerLon,
       );
-      final calendarTitle =
-          await CalendarService.instance.findMatchingEventTitle(
-        cluster.startTime,
-        cluster.endTime,
-      );
 
       final inferredBucket = matched?.bucket ??
           SmartDefaultsService.instance.inferBucket(
             placeLabel: address,
-            calendarTitle: calendarTitle,
           );
       final newStayId = _uuid.v4();
       final newStay = StayPoint(
         id: newStayId,
         knownPlaceId: matched?.id,
         placeLabel: matched?.name ?? address,
-        calendarTitle: calendarTitle,
         bucket: inferredBucket,
         latitude: cluster.centerLat,
         longitude: cluster.centerLon,
@@ -296,7 +370,6 @@ class LocationTrackingService {
       }
 
       // Create transit leg from previous stay if one exists.
-      final prevStay = await db.getLatestStay();
       if (prevStay != null &&
           prevStay.id != newStayId &&
           cluster.startTime.isAfter(prevStay.endTime)) {

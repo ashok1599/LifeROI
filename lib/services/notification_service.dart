@@ -21,6 +21,12 @@ class NotificationService {
   static const String _dailyCheckInPref = 'daily_checkin_reminders_enabled';
   static const int _dailyReminderId = 9001;
   static const int _vibeCheckId = 9002;
+  static const int _nudgeNotifyId = 9003;
+  static const int _followerNotifyId = 9004;
+  static const int _idleNudgeId = 9005;
+  static const String _lastNudgeAtPref = 'last_idle_nudge_at_v1';
+  static const String _lastNudgeStayPref = 'last_idle_nudge_stay_v1';
+  static const Duration _nudgeCooldown = Duration(hours: 4);
 
   final Set<String> _nudgedStayIds = {};
 
@@ -111,10 +117,29 @@ class NotificationService {
     );
   }
 
-  /// Sends a gentle nudge once per stay when at Home >= 90m without a calendar event.
+  Future<bool> _canSendNudgeForStay(String stayId) async {
+    if (_nudgedStayIds.contains(stayId)) return false;
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString(_lastNudgeStayPref) == stayId) {
+      _nudgedStayIds.add(stayId);
+      return false;
+    }
+    final lastIso = prefs.getString(_lastNudgeAtPref);
+    if (lastIso != null) {
+      final last = DateTime.tryParse(lastIso);
+      if (last != null && DateTime.now().difference(last) < _nudgeCooldown) {
+        return false;
+      }
+    }
+    _nudgedStayIds.add(stayId);
+    await prefs.setString(_lastNudgeStayPref, stayId);
+    await prefs.setString(_lastNudgeAtPref, DateTime.now().toIso8601String());
+    return true;
+  }
+
+  /// Sends a gentle nudge once per stay (max once every 4 hours) when at Home >= 90m.
   Future<void> sendIdleHomeNudge(StayPoint stay) async {
-    if (_nudgedStayIds.contains(stay.id)) return;
-    _nudgedStayIds.add(stay.id);
+    if (!await _canSendNudgeForStay(stay.id)) return;
 
     await initialize();
     const androidDetails = AndroidNotificationDetails(
@@ -127,7 +152,7 @@ class NotificationService {
     const iosDetails = DarwinNotificationDetails();
 
     await _plugin.show(
-      'nudge_${stay.id}'.hashCode,
+      _idleNudgeId,
       '${stay.durationMinutes}m at ${stay.effectiveLabel}',
       'Want a 15-min walk, reading break, or quick swap instead of scrolling?',
       const NotificationDetails(android: androidDetails, iOS: iosDetails),
@@ -137,8 +162,7 @@ class NotificationService {
 
   /// Sends a personalized nudge when the user's custom If-Then rule triggers.
   Future<void> sendCustomRuleNudge(StayPoint stay, String suggestion) async {
-    if (_nudgedStayIds.contains(stay.id)) return;
-    _nudgedStayIds.add(stay.id);
+    if (!await _canSendNudgeForStay(stay.id)) return;
 
     await initialize();
     const androidDetails = AndroidNotificationDetails(
@@ -151,7 +175,7 @@ class NotificationService {
     const iosDetails = DarwinNotificationDetails();
 
     await _plugin.show(
-      'rule_${stay.id}'.hashCode,
+      _idleNudgeId,
       'Your If-Then Rule · ${stay.durationMinutes}m at ${stay.bucket.shortLabel}',
       'Time for: $suggestion',
       const NotificationDetails(android: androidDetails, iOS: iosDetails),
@@ -210,6 +234,57 @@ class NotificationService {
       'Quick Vibe Check ✨',
       'What are you up to right now? Tap to stamp today\'s journal in 2 seconds.',
       const NotificationDetails(android: androidDetails, iOS: iosDetails),
+    );
+  }
+
+  /// Notifies once when a Close Circle friend nudges or reacts to you.
+  Future<void> sendFriendNudgeNotification(String from, DateTime at) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = '${from}_${at.toIso8601String()}';
+    if (prefs.getString('last_notified_nudge_v1') == key) return;
+    await prefs.setString('last_notified_nudge_v1', key);
+
+    await initialize();
+    const androidDetails = AndroidNotificationDetails(
+      _nudgeChannelId,
+      _nudgeChannelName,
+      channelDescription: _nudgeChannelDesc,
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+    );
+    await _plugin.show(
+      _nudgeNotifyId,
+      'Close Circle Nudge 👋',
+      '$from nudged you on TimeLine!',
+      const NotificationDetails(
+        android: androidDetails,
+        iOS: DarwinNotificationDetails(),
+      ),
+    );
+  }
+
+  /// Notifies once when a new friend adds your ROI-XXXXXX code.
+  Future<void> sendNewFollowerNotification(String name, String code) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (prefs.getString('last_notified_follower_v1') == code) return;
+    await prefs.setString('last_notified_follower_v1', code);
+
+    await initialize();
+    const androidDetails = AndroidNotificationDetails(
+      _nudgeChannelId,
+      _nudgeChannelName,
+      channelDescription: _nudgeChannelDesc,
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+    );
+    await _plugin.show(
+      _followerNotifyId,
+      'New Close Circle Request ✨',
+      '$name ($code) added you. Open Mirror to follow back!',
+      const NotificationDetails(
+        android: androidDetails,
+        iOS: DarwinNotificationDetails(),
+      ),
     );
   }
 

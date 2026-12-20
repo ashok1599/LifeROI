@@ -32,9 +32,6 @@ dependencies:
   flutter_map: ^7.0.2
   latlong2: ^0.9.1
 
-  # Read-Only Local Calendar Fusion
-  device_calendar: ^4.3.3
-
   # 1-Tap Mood Check-In Notifications
   flutter_local_notifications: ^17.2.2
 

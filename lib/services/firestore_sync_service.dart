@@ -297,6 +297,18 @@ class FirestoreSyncService {
     }
   }
 
+  /// Real-time Firestore stream for a Duo profile (`duo_profiles/{code}`).
+  Stream<Map<String, dynamic>?> watchDuoProfile(String code) async* {
+    if (!await isEnabled() || !await initialize()) return;
+    final docId = code.trim().toUpperCase();
+    if (docId.isEmpty) return;
+    yield* FirebaseFirestore.instance
+        .collection('duo_profiles')
+        .doc(docId)
+        .snapshots()
+        .map((doc) => doc.data());
+  }
+
   Future<void> clearRemoteData() async {
     if (!await isEnabled() || !await initialize()) return;
     final uid = await _ensureUid();

@@ -48,7 +48,7 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             mkdir -p ~/.android
-            echo "$KEYSTORE_B64" | base64 -d > ~/.android/debug.keystore
+            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore
           fi
 
       - name: Build Release APK
@@ -59,15 +59,15 @@ jobs:
           flutter build apk --release \
             --build-name="$VERSION_NAME" \
             --build-number="$BUILD_NUMBER"
-          cp build/app/outputs/flutter-apk/app-release.apk "LifeROI-v${VERSION_NAME}.apk"
+          cp build/app/outputs/flutter-apk/app-release.apk "TimeLine-v${VERSION_NAME}.apk"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
-          name: LifeROI v1.0.${{ github.run_number }}
+          name: TimeLine v1.0.${{ github.run_number }}
           body: |
             Automated Android release built from `${{ github.sha }}`.
             In-app updater checks this release automatically.
           make_latest: true
-          files: LifeROI-v1.0.${{ github.run_number }}.apk
+          files: TimeLine-v1.0.${{ github.run_number }}.apk

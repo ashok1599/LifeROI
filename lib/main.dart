@@ -15,6 +15,8 @@ import 'screens/weekly_digest_screen.dart';
 import 'services/activity_suggestions_service.dart';
 import 'services/firestore_sync_service.dart';
 import 'services/notification_service.dart';
+import 'widgets/biometric_gate.dart';
+import 'widgets/vibe_check_sheet.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -116,6 +118,8 @@ class _HomeShell extends StatefulWidget {
 }
 
 class _HomeShellState extends State<_HomeShell> {
+  static const MethodChannel _deepLinkChannel =
+      MethodChannel('com.liferoi.app/deep_link');
   int _index = 0;
   late final AppLifecycleListener _lifecycleListener;
 
@@ -129,7 +133,46 @@ class _HomeShellState extends State<_HomeShell> {
         }
       },
     );
-    WidgetsBinding.instance.addPostFrameCallback((_) => _maybeShowWelcome());
+    _deepLinkChannel.setMethodCallHandler((call) async {
+      if (call.method == 'onAction' && call.arguments is String) {
+        _handleDeepLinkAction(call.arguments as String);
+      }
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _maybeShowWelcome();
+      _consumePendingDeepLink();
+    });
+  }
+
+  Future<void> _consumePendingDeepLink() async {
+    try {
+      final action =
+          await _deepLinkChannel.invokeMethod<String>('consumePendingAction');
+      if (action != null && action.isNotEmpty) {
+        _handleDeepLinkAction(action);
+      }
+    } catch (_) {}
+  }
+
+  void _handleDeepLinkAction(String action) {
+    if (!mounted) return;
+    if (action == 'swap_timer') {
+      final idea = ActivitySuggestionsService.instance
+          .suggestionsForMaxMinutes(15)
+          .first;
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => SwapTimerScreen(suggestion: idea),
+        ),
+      );
+    } else if (action == 'vibe_check') {
+      showVibeCheckSheet(
+        context,
+        onSubmit: (preset, note) =>
+            context.read<LifeRoiProvider>().logVibeCheck(preset, note: note),
+      );
+    }
   }
 
   Future<void> _maybeShowWelcome() async {
@@ -213,9 +256,9 @@ class _HomeShellState extends State<_HomeShell> {
 
   static const _screens = [
     TimelineScreen(),
-    WeeklyDigestScreen(),
-    MapScreen(),
-    AskWeekScreen(),
+    BiometricGate(title: 'Mirror', child: WeeklyDigestScreen()),
+    BiometricGate(title: 'Map', child: MapScreen()),
+    BiometricGate(title: 'Ask My Week', child: AskWeekScreen()),
     SettingsScreen(),
   ];
 
