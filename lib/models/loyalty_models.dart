@@ -282,3 +282,116 @@ class FeedbackAlert {
                 DateTime.now(),
       );
 }
+
+class BusinessTemplate {
+  final String category;
+  final String emoji;
+  final int stampsRequired;
+  final String rewardTitle;
+  final int avgTicketInr;
+  final int winBackDays;
+  final String winBackOffer;
+  final List<String> slowHourPresets;
+
+  const BusinessTemplate({
+    required this.category,
+    required this.emoji,
+    required this.stampsRequired,
+    required this.rewardTitle,
+    required this.avgTicketInr,
+    required this.winBackDays,
+    required this.winBackOffer,
+    required this.slowHourPresets,
+  });
+
+  static const List<BusinessTemplate> presets = [
+    BusinessTemplate(
+      category: 'Café / Tea',
+      emoji: '☕',
+      stampsRequired: 5,
+      rewardTitle: 'Free Coffee / Chai',
+      avgTicketInr: 200,
+      winBackDays: 14,
+      winBackOffer: '20% off your next cup',
+      slowHourPresets: [
+        '20% off 3–6 PM today',
+        'Free cookie with any coffee',
+        'Bring a friend: 20% off',
+      ],
+    ),
+    BusinessTemplate(
+      category: 'Salon / Parlour',
+      emoji: '✂️',
+      stampsRequired: 4,
+      rewardTitle: 'Free Hair Wash / Trim',
+      avgTicketInr: 500,
+      winBackDays: 21,
+      winBackOffer: '₹100 off your next haircut',
+      slowHourPresets: [
+        '₹100 off today before 5 PM',
+        'Free head massage with haircut',
+        '20% off weekday grooming',
+      ],
+    ),
+    BusinessTemplate(
+      category: 'Restaurant / Bakery',
+      emoji: '🍽️',
+      stampsRequired: 5,
+      rewardTitle: 'Free Dessert / Starter',
+      avgTicketInr: 450,
+      winBackDays: 14,
+      winBackOffer: '15% off your next meal',
+      slowHourPresets: [
+        '15% off lunch 12–3 PM',
+        'Free dessert on orders ₹400+',
+        'Combo deal: ₹50 off today',
+      ],
+    ),
+    BusinessTemplate(
+      category: 'Gym / Fitness',
+      emoji: '🏋️',
+      stampsRequired: 7,
+      rewardTitle: '1 Free PT / Guest Pass',
+      avgTicketInr: 800,
+      winBackDays: 10,
+      winBackOffer: 'Free protein shake on comeback',
+      slowHourPresets: [
+        'Bring a friend free today',
+        'Free body-checkup this week',
+        '20% off monthly renewal',
+      ],
+    ),
+    BusinessTemplate(
+      category: 'Kirana / Retail',
+      emoji: '🛒',
+      stampsRequired: 5,
+      rewardTitle: '₹100 Off Next Bill',
+      avgTicketInr: 350,
+      winBackDays: 14,
+      winBackOffer: '5% extra off today',
+      slowHourPresets: [
+        '5% off orders above ₹500',
+        'Free home delivery today',
+        'Weekend special: ₹50 off',
+      ],
+    ),
+  ];
+
+  static const List<String> seasonalPresets = [
+    '🏏 Match Night: 20% off during live overs',
+    '🎉 Weekend Special: Buy 2 Get 1 Free',
+    '🌧️ Monsoon Treat: Free hot chai / coffee',
+    '🪔 Festive Offer: ₹100 off bills ₹499+',
+  ];
+
+  static BusinessTemplate forCategory(String category) {
+    final lower = category.toLowerCase();
+    return presets.firstWhere(
+      (t) =>
+          t.category.toLowerCase() == lower ||
+          t.category.toLowerCase().contains(lower) ||
+          lower.contains(t.category.split(' ').first.toLowerCase()),
+      orElse: () => presets.first,
+    );
+  }
+}

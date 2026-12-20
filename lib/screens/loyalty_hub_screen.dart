@@ -50,7 +50,11 @@ class _LoyaltyHubScreenState extends State<LoyaltyHubScreen> {
             provider: provider,
             selectedVenueId: _selectedVenueId,
           ),
-          _SettingsTab(provider: provider),
+          provider.isCashierLocked
+              ? _PinLockedTab(
+                  onUnlock: () => _showUnlockPinDialog(context, provider),
+                )
+              : _SettingsTab(provider: provider),
         ];
 
         return Scaffold(
@@ -83,6 +87,28 @@ class _LoyaltyHubScreenState extends State<LoyaltyHubScreen> {
               ],
             ),
             actions: [
+              if (provider.hasOwnerPin)
+                IconButton(
+                  tooltip: provider.isCashierLocked
+                      ? 'Unlock Owner Mode'
+                      : 'Lock Cashier Mode',
+                  icon: Icon(
+                    provider.isCashierLocked
+                        ? Icons.lock_outline_rounded
+                        : Icons.lock_open_rounded,
+                    color: provider.isCashierLocked
+                        ? Colors.amber
+                        : const Color(0xFF22F3A8),
+                    size: 20,
+                  ),
+                  onPressed: () {
+                    if (provider.isCashierLocked) {
+                      _showUnlockPinDialog(context, provider);
+                    } else {
+                      provider.lockCashierMode();
+                    }
+                  },
+                ),
               IconButton(
                 tooltip: 'Sync Counters',
                 icon: const Icon(Icons.sync_rounded, size: 20),
@@ -328,6 +354,17 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
           ),
           const SizedBox(height: 12),
           _buildAnalyticsRow(activeVenue),
+          if (!widget.provider.isCashierLocked) ...[
+            const SizedBox(height: 10),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: () => _sendOwnerSummary(context, activeVenue),
+                icon: const Icon(Icons.summarize_outlined, size: 18),
+                label: const Text('Send Today’s Summary on WhatsApp'),
+              ),
+            ),
+          ],
           _buildAtRiskBanner(activeVenue),
           _buildFeedbackAlerts(context, activeVenue),
           const SizedBox(height: 12),
@@ -386,6 +423,7 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
 
   Widget _buildAnalyticsRow(BusinessVenue venue) {
     final stats = widget.provider.analyticsForVenue(venue);
+    final locked = widget.provider.isCashierLocked;
     return Row(
       children: [
         _StatTile(label: 'Customers', value: '${stats.totalCustomers}'),
@@ -394,9 +432,39 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
         const SizedBox(width: 8),
         _StatTile(label: 'Redeemed', value: '${stats.totalRedemptions}'),
         const SizedBox(width: 8),
-        _StatTile(label: 'Recovered', value: '₹${stats.estimatedRecoveredInr}'),
+        _StatTile(
+          label: 'Recovered',
+          value: locked ? '••••' : '₹${stats.estimatedRecoveredInr}',
+        ),
       ],
     );
+  }
+
+  Future<void> _sendOwnerSummary(
+    BuildContext context,
+    BusinessVenue venue,
+  ) async {
+    final summary = widget.provider.buildOwnerSummaryText(venue);
+    final digits = venue.merchantWhatsApp.replaceAll(RegExp(r'[^0-9]'), '');
+    final uri = Uri.https(
+      'wa.me',
+      digits.isNotEmpty ? '/$digits' : '/',
+      {'text': summary},
+    );
+    var launched = false;
+    try {
+      const ch = MethodChannel('com.liferoi.app/launcher');
+      launched = await ch.invokeMethod<bool>('openUrl', {'url': uri.toString()}) ??
+          false;
+    } catch (_) {}
+    if (!launched && context.mounted) {
+      await Clipboard.setData(ClipboardData(text: summary));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Daily summary copied to clipboard')),
+        );
+      }
+    }
   }
 
   Widget _buildAtRiskBanner(BusinessVenue venue) {
@@ -479,13 +547,15 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
 
   Future<void> _showCreateVenueDialog(BuildContext context) async {
     final nameCtrl = TextEditingController();
-    final catCtrl = TextEditingController(text: 'Café');
-    final rewardCtrl = TextEditingController(text: 'Free Filter Coffee');
-    final ticketCtrl = TextEditingController(text: '250');
+    var selectedTemplate = BusinessTemplate.presets.first;
+    final rewardCtrl =
+        TextEditingController(text: selectedTemplate.rewardTitle);
+    final ticketCtrl =
+        TextEditingController(text: '${selectedTemplate.avgTicketInr}');
     final waCtrl = TextEditingController();
     final reviewCtrl = TextEditingController();
-    var stamps = 5;
-    var winBackDays = 14;
+    var stamps = selectedTemplate.stampsRequired;
+    var winBackDays = selectedTemplate.winBackDays;
 
     await showDialog<void>(
       context: context,
@@ -495,16 +565,38 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                const Text(
+                  'Tap your business type (auto-fills offers):',
+                  style: TextStyle(fontSize: 12, color: Colors.white60),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: BusinessTemplate.presets.map((tpl) {
+                    final selected = tpl.category == selectedTemplate.category;
+                    return ChoiceChip(
+                      label: Text('${tpl.emoji} ${tpl.category}',
+                          style: const TextStyle(fontSize: 11)),
+                      selected: selected,
+                      onSelected: (_) {
+                        setDialogState(() {
+                          selectedTemplate = tpl;
+                          rewardCtrl.text = tpl.rewardTitle;
+                          ticketCtrl.text = '${tpl.avgTicketInr}';
+                          stamps = tpl.stampsRequired;
+                          winBackDays = tpl.winBackDays;
+                        });
+                      },
+                    );
+                  }).toList(),
+                ),
+                const SizedBox(height: 10),
                 TextField(
                   controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Venue Name'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: catCtrl,
-                  decoration:
-                      const InputDecoration(labelText: 'Category (Café/Gym)'),
+                  decoration: const InputDecoration(labelText: 'Shop / Venue Name'),
                 ),
                 const SizedBox(height: 8),
                 TextField(
@@ -541,7 +633,7 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                   value: stamps,
                   decoration:
                       const InputDecoration(labelText: 'Stamps for Reward'),
-                  items: const [3, 5, 7, 10]
+                  items: const [3, 4, 5, 7, 10]
                       .map((s) =>
                           DropdownMenuItem(value: s, child: Text('$s stamps')))
                       .toList(),
@@ -554,7 +646,7 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                   value: winBackDays,
                   decoration: const InputDecoration(
                       labelText: 'Win-Back Inactive Days'),
-                  items: const [7, 14, 30]
+                  items: const [7, 10, 14, 21, 30]
                       .map((d) =>
                           DropdownMenuItem(value: d, child: Text('$d days')))
                       .toList(),
@@ -576,11 +668,13 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                 Navigator.pop(ctx);
                 final created = await widget.provider.createVenue(
                   name: nameCtrl.text,
-                  category: catCtrl.text,
+                  category: selectedTemplate.category,
                   stampsRequired: stamps,
                   rewardTitle: rewardCtrl.text,
-                  avgTicketInr: int.tryParse(ticketCtrl.text) ?? 250,
+                  avgTicketInr: int.tryParse(ticketCtrl.text) ??
+                      selectedTemplate.avgTicketInr,
                   winBackDays: winBackDays,
+                  winBackOffer: selectedTemplate.winBackOffer,
                   merchantWhatsApp: waCtrl.text,
                   googleReviewUrl: reviewCtrl.text,
                 );
@@ -777,6 +871,22 @@ class _WinBackTabState extends State<_WinBackTab> {
                 const Text(
                   'Slow-Hour Flash Blast',
                   style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: [
+                    ...BusinessTemplate.forCategory(venue.category)
+                        .slowHourPresets,
+                    ...BusinessTemplate.seasonalPresets,
+                  ].map((preset) {
+                    return ActionChip(
+                      label: Text(preset, style: const TextStyle(fontSize: 11)),
+                      visualDensity: VisualDensity.compact,
+                      onPressed: () => _blastCtrl.text = preset,
+                    );
+                  }).toList(),
                 ),
                 const SizedBox(height: 8),
                 Row(
@@ -1060,6 +1170,20 @@ class _SettingsTab extends StatelessWidget {
               const Divider(height: 1, color: Colors.white10),
               ListTile(
                 leading: const Icon(
+                  Icons.lock_outline_rounded,
+                  color: Color(0xFF22F3A8),
+                ),
+                title: const Text('Owner PIN (Cashier Lock)'),
+                subtitle: Text(
+                  provider.hasOwnerPin
+                      ? 'Enabled · Protects Revenue & Settings from staff'
+                      : 'Off · Tap to set a 4-digit Owner PIN',
+                ),
+                onTap: () => _showSetPinDialog(context, provider),
+              ),
+              const Divider(height: 1, color: Colors.white10),
+              ListTile(
+                leading: const Icon(
                   Icons.auto_awesome_rounded,
                   color: Color(0xFF22F3A8),
                 ),
@@ -1138,6 +1262,91 @@ class _SettingsTab extends StatelessWidget {
       ),
     );
   }
+
+  Future<void> _showSetPinDialog(
+    BuildContext context,
+    LoyaltyProvider provider,
+  ) async {
+    final ctrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Set 4-Digit Owner PIN'),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.number,
+          obscureText: true,
+          maxLength: 4,
+          decoration: const InputDecoration(
+            labelText: '4-digit PIN (leave blank to disable)',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await provider.setOwnerPin(ctrl.text);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      ctrl.text.trim().isEmpty
+                          ? 'Owner PIN disabled'
+                          : 'Owner PIN saved',
+                    ),
+                  ),
+                );
+              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _PinLockedTab extends StatelessWidget {
+  final VoidCallback onUnlock;
+
+  const _PinLockedTab({required this.onUnlock});
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Icon(Icons.lock_outline_rounded,
+                size: 46, color: Colors.amber),
+            const SizedBox(height: 12),
+            const Text(
+              'Cashier Mode Active',
+              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'Enter the 4-digit Owner PIN to access Settings and Revenue.',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 13, color: Colors.white60),
+            ),
+            const SizedBox(height: 16),
+            FilledButton.icon(
+              onPressed: onUnlock,
+              icon: const Icon(Icons.lock_open_rounded),
+              label: const Text('Unlock Owner Mode'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _StatTile extends StatelessWidget {
@@ -1176,6 +1385,44 @@ class _StatTile extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<void> _showUnlockPinDialog(
+  BuildContext context,
+  LoyaltyProvider provider,
+) async {
+  final pinCtrl = TextEditingController();
+  await showDialog<void>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: const Text('Enter Owner PIN'),
+      content: TextField(
+        controller: pinCtrl,
+        keyboardType: TextInputType.number,
+        obscureText: true,
+        maxLength: 4,
+        decoration: const InputDecoration(labelText: '4-digit PIN'),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () {
+            final ok = provider.unlockWithPin(pinCtrl.text);
+            Navigator.pop(ctx);
+            if (!ok && context.mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Incorrect Owner PIN')),
+              );
+            }
+          },
+          child: const Text('Unlock'),
+        ),
+      ],
+    ),
+  );
 }
 
 class _CounterQrDialog extends StatefulWidget {

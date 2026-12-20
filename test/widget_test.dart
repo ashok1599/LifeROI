@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:life_roi/main.dart';
+import 'package:life_roi/models/loyalty_models.dart';
+import 'package:life_roi/providers/loyalty_provider.dart';
 import 'package:life_roi/services/loyalty_engine_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -137,5 +139,18 @@ void main() {
     expect(uri.host, 'wa.me');
     expect(uri.path, '/919876543210');
     expect(uri.queryParameters['text'], contains(tok1));
+  });
+
+  test('LoyaltyProvider supports Owner PIN lock/unlock and seasonal presets',
+      () async {
+    expect(BusinessTemplate.seasonalPresets.length, 4);
+    final provider = LoyaltyProvider();
+    await provider.setOwnerPin('1234');
+    expect(provider.hasOwnerPin, isTrue);
+    provider.lockCashierMode();
+    expect(provider.isCashierLocked, isTrue);
+    expect(provider.unlockWithPin('0000'), isFalse);
+    expect(provider.unlockWithPin('1234'), isTrue);
+    expect(provider.isCashierLocked, isFalse);
   });
 }

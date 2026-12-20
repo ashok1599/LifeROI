@@ -8,6 +8,7 @@ import '../services/notification_service.dart';
 /// Standalone state provider for the time Merchant Loyalty app.
 class LoyaltyProvider extends ChangeNotifier {
   static const String _quietHourPref = 'time_quiet_hour_mins_v1';
+  static const String _ownerPinPref = 'time_owner_pin_v1';
 
   List<BusinessVenue> _venues = [];
   List<CustomerLoyaltyCard> _cards = [];
@@ -16,6 +17,8 @@ class LoyaltyProvider extends ChangeNotifier {
   bool _isLoading = false;
   TimeOfDay? _quietHourReminder;
   String _botWhatsAppNumber = '';
+  String _ownerPin = '';
+  bool _isCashierLocked = false;
 
   List<BusinessVenue> get venues => _venues;
   List<CustomerLoyaltyCard> get cards => _cards;
@@ -24,6 +27,8 @@ class LoyaltyProvider extends ChangeNotifier {
   bool get isLoading => _isLoading;
   TimeOfDay? get quietHourReminder => _quietHourReminder;
   String get botWhatsAppNumber => _botWhatsAppNumber;
+  bool get hasOwnerPin => _ownerPin.isNotEmpty;
+  bool get isCashierLocked => _isCashierLocked;
 
   Future<void> loadAll() async {
     _isLoading = true;
@@ -38,6 +43,8 @@ class LoyaltyProvider extends ChangeNotifier {
     _campaigns = await LoyaltyEngineService.instance.loadCampaigns();
     _botWhatsAppNumber =
         await LoyaltyEngineService.instance.getBotWhatsAppNumber();
+    _ownerPin = prefs.getString(_ownerPinPref) ?? '';
+    _isCashierLocked = _ownerPin.isNotEmpty;
     _isLoading = false;
     notifyListeners();
     unawaited(syncCloudCounters());
@@ -48,6 +55,53 @@ class LoyaltyProvider extends ChangeNotifier {
     _botWhatsAppNumber =
         await LoyaltyEngineService.instance.getBotWhatsAppNumber();
     notifyListeners();
+  }
+
+  Future<void> setOwnerPin(String? pin) async {
+    final prefs = await SharedPreferences.getInstance();
+    final clean = (pin ?? '').trim();
+    if (clean.isEmpty) {
+      await prefs.remove(_ownerPinPref);
+      _ownerPin = '';
+      _isCashierLocked = false;
+    } else {
+      await prefs.setString(_ownerPinPref, clean);
+      _ownerPin = clean;
+      _isCashierLocked = false;
+    }
+    notifyListeners();
+  }
+
+  void lockCashierMode() {
+    if (_ownerPin.isNotEmpty) {
+      _isCashierLocked = true;
+      notifyListeners();
+    }
+  }
+
+  bool unlockWithPin(String pin) {
+    if (pin.trim() == _ownerPin) {
+      _isCashierLocked = false;
+      notifyListeners();
+      return true;
+    }
+    return false;
+  }
+
+  String buildOwnerSummaryText(BusinessVenue venue) {
+    final stats = analyticsForVenue(venue);
+    final now = DateTime.now();
+    final todayVisits = _cards
+        .where((c) =>
+            c.venueId == venue.id &&
+            c.lastVisitAt.year == now.year &&
+            c.lastVisitAt.month == now.month &&
+            c.lastVisitAt.day == now.day)
+        .length;
+    return '📊 Daily Summary — ${venue.name}\n'
+        '• Active guests today: $todayVisits\n'
+        '• Total regulars: ${stats.totalCustomers} (${stats.repeatRatePercent}% repeat)\n'
+        '• Rewards redeemed: ${stats.totalRedemptions} (₹${stats.estimatedRecoveredInr} recovered)';
   }
 
   Future<void> syncCloudCounters() async {
