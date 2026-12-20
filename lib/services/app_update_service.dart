@@ -146,7 +146,7 @@ class AppUpdateService {
     }
   }
 
-  Future<bool> downloadAndInstall(
+  Future<({bool ok, bool needsPermission, String? error})> downloadAndInstall(
     AppReleaseInfo release, {
     void Function(double progress)? onProgress,
   }) async {
@@ -154,7 +154,13 @@ class AppUpdateService {
     try {
       final req = http.Request('GET', Uri.parse(release.downloadUrl));
       final streamed = await client.send(req).timeout(const Duration(seconds: 30));
-      if (streamed.statusCode != 200) return false;
+      if (streamed.statusCode != 200) {
+        return (
+          ok: false,
+          needsPermission: false,
+          error: 'Download failed (HTTP ${streamed.statusCode}).',
+        );
+      }
 
       final dir = await getTemporaryDirectory();
       final apkFile = File('${dir.path}/liferoi_update.apk');
@@ -173,13 +179,32 @@ class AppUpdateService {
       await sink.flush();
       await sink.close();
 
-      final launched = await _channel.invokeMethod<bool>(
+      final status = await _channel.invokeMethod<String>(
         'installApk',
         {'path': apkFile.path},
       );
-      return launched ?? false;
-    } catch (_) {
-      return false;
+      if (status == 'launched') {
+        return (ok: true, needsPermission: false, error: null);
+      }
+      if (status == 'needs_permission') {
+        return (
+          ok: false,
+          needsPermission: true,
+          error:
+              'Enable "Allow from this source" for TimeLine in Android Settings, then tap Update Now again.',
+        );
+      }
+      return (
+        ok: false,
+        needsPermission: false,
+        error: status?.replaceFirst('error:', '') ?? 'Unable to open installer.',
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        needsPermission: false,
+        error: 'Update error: $e',
+      );
     } finally {
       client.close();
     }

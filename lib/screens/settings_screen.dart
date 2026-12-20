@@ -774,7 +774,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ? null
                     : () async {
                         setDialogState(() => downloading = true);
-                        final ok = await AppUpdateService.instance
+                        final installRes = await AppUpdateService.instance
                             .downloadAndInstall(
                           release,
                           onProgress: (p) {
@@ -785,11 +785,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         );
                         if (!ctx.mounted) return;
                         Navigator.pop(ctx);
-                        if (!ok) {
+                        if (!installRes.ok) {
                           messenger.showSnackBar(
-                            const SnackBar(
+                            SnackBar(
+                              duration: const Duration(seconds: 6),
                               content: Text(
-                                'Could not launch installer. Allow "Install unknown apps" for TimeLine.',
+                                installRes.error ??
+                                    'Could not launch installer. Allow "Install unknown apps" for TimeLine.',
                               ),
                             ),
                           );

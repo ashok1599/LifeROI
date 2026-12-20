@@ -79,11 +79,30 @@ class MainActivity : FlutterActivity() {
                 "installApk" -> {
                     val path = call.argument<String>("path")
                     if (path.isNullOrBlank()) {
-                        result.success(false)
+                        result.success("error:Missing APK path")
+                        return@setMethodCallHandler
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                        !packageManager.canRequestPackageInstalls()
+                    ) {
+                        try {
+                            val permIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                            ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(permIntent)
+                        } catch (_: Exception) {}
+                        result.success("needs_permission")
                         return@setMethodCallHandler
                     }
                     try {
                         val file = File(path)
+                        if (!file.exists()) {
+                            result.success("error:Downloaded APK not found")
+                            return@setMethodCallHandler
+                        }
                         val uri = FileProvider.getUriForFile(
                             this,
                             "$packageName.fileprovider",
@@ -95,9 +114,9 @@ class MainActivity : FlutterActivity() {
                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         }
                         startActivity(intent)
-                        result.success(true)
+                        result.success("launched")
                     } catch (e: Exception) {
-                        result.success(false)
+                        result.success("error:${e.message ?: "Unable to open installer"}")
                     }
                 }
                 else -> result.notImplemented()
