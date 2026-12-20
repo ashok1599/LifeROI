@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/life_bucket.dart';
 
@@ -22,16 +23,30 @@ class VibeCheckEntry {
   final String label;
   final LifeBucket bucket;
   final DateTime timestamp;
+  final DateTime expiresAt;
   final String? note;
+  final String? photoPath;
 
-  const VibeCheckEntry({
+  VibeCheckEntry({
     required this.id,
     required this.emoji,
     required this.label,
     required this.bucket,
     required this.timestamp,
+    DateTime? expiresAt,
     this.note,
-  });
+    this.photoPath,
+  }) : expiresAt = expiresAt ?? timestamp.add(const Duration(hours: 24));
+
+  bool isExpired([DateTime? now]) => (now ?? DateTime.now()).isAfter(expiresAt);
+
+  String remainingLabel([DateTime? now]) {
+    final diff = expiresAt.difference(now ?? DateTime.now());
+    if (diff.isNegative) return 'Expired';
+    if (diff.inHours >= 1) return '${diff.inHours}h left';
+    final mins = diff.inMinutes.clamp(1, 59);
+    return '${mins}m left';
+  }
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -39,7 +54,9 @@ class VibeCheckEntry {
         'label': label,
         'bucket': bucket.name,
         'ts': timestamp.toIso8601String(),
+        'exp': expiresAt.toIso8601String(),
         if (note != null && note!.isNotEmpty) 'note': note,
+        if (photoPath != null && photoPath!.isNotEmpty) 'photo': photoPath,
       };
 
   factory VibeCheckEntry.fromJson(Map<String, dynamic> json) {
@@ -48,14 +65,19 @@ class VibeCheckEntry {
       (b) => b.name == bucketName,
       orElse: () => LifeBucket.home,
     );
+    final ts =
+        DateTime.tryParse((json['ts'] as String?) ?? '') ?? DateTime.now();
+    final exp = DateTime.tryParse((json['exp'] as String?) ?? '') ??
+        ts.add(const Duration(hours: 24));
     return VibeCheckEntry(
       id: (json['id'] as String?) ?? '',
       emoji: (json['emoji'] as String?) ?? '✨',
       label: (json['label'] as String?) ?? 'Check-In',
       bucket: bucket,
-      timestamp:
-          DateTime.tryParse((json['ts'] as String?) ?? '') ?? DateTime.now(),
+      timestamp: ts,
+      expiresAt: exp,
       note: json['note'] as String?,
+      photoPath: json['photo'] as String?,
     );
   }
 }
@@ -106,18 +128,43 @@ class VibeCheckService {
     ),
   ];
 
-  Future<List<VibeCheckEntry>> loadEntries() async {
+  Future<List<VibeCheckEntry>> loadEntries({DateTime? now}) async {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_storageKey);
     if (raw == null || raw.isEmpty) return const [];
     try {
+      final ref = now ?? DateTime.now();
       final list = jsonDecode(raw) as List<dynamic>;
-      final entries = list
+      final parsed = list
           .whereType<Map<String, dynamic>>()
           .map(VibeCheckEntry.fromJson)
-          .toList()
-        ..sort((a, b) => b.timestamp.compareTo(a.timestamp));
-      return entries;
+          .toList();
+
+      final active = <VibeCheckEntry>[];
+      var purged = false;
+      for (final entry in parsed) {
+        if (entry.isExpired(ref)) {
+          purged = true;
+          if (entry.photoPath != null && entry.photoPath!.isNotEmpty) {
+            try {
+              final f = File(entry.photoPath!);
+              if (f.existsSync()) f.deleteSync();
+            } catch (_) {}
+          }
+        } else {
+          active.add(entry);
+        }
+      }
+
+      if (purged) {
+        await prefs.setString(
+          _storageKey,
+          jsonEncode(active.map((e) => e.toJson()).toList()),
+        );
+      }
+
+      active.sort((a, b) => b.timestamp.compareTo(a.timestamp));
+      return active;
     } catch (_) {
       return const [];
     }
@@ -125,7 +172,7 @@ class VibeCheckService {
 
   Future<List<VibeCheckEntry>> loadTodayEntries({DateTime? now}) async {
     final ref = now ?? DateTime.now();
-    final all = await loadEntries();
+    final all = await loadEntries(now: ref);
     return all
         .where(
           (e) =>
@@ -139,6 +186,8 @@ class VibeCheckService {
   Future<VibeCheckEntry> logVibe({
     required VibePreset preset,
     String? note,
+    String? photoPath,
+    Duration ttl = const Duration(hours: 24),
     DateTime? now,
   }) async {
     final ts = now ?? DateTime.now();
@@ -148,9 +197,11 @@ class VibeCheckService {
       label: preset.label,
       bucket: preset.bucket,
       timestamp: ts,
+      expiresAt: ts.add(ttl),
       note: note?.trim().isEmpty == true ? null : note?.trim(),
+      photoPath: photoPath?.trim().isEmpty == true ? null : photoPath?.trim(),
     );
-    final current = await loadEntries();
+    final current = await loadEntries(now: ts);
     final updated = [entry, ...current].take(60).toList();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(

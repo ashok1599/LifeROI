@@ -9,11 +9,14 @@ import '../models/transit_leg.dart';
 import '../providers/life_roi_provider.dart';
 import '../services/activity_suggestions_service.dart';
 import '../services/app_update_service.dart';
+import '../services/duo_service.dart';
 import '../services/mystery_place_service.dart';
 import '../services/place_activity_service.dart';
 import '../widgets/journal_stories_bar.dart';
 import '../widgets/vibe_check_sheet.dart';
 import 'swap_timer_screen.dart';
+
+enum _TimelineAudience { all, me, others }
 
 class TimelineScreen extends StatefulWidget {
   const TimelineScreen({super.key});
@@ -24,6 +27,7 @@ class TimelineScreen extends StatefulWidget {
 
 class _TimelineScreenState extends State<TimelineScreen> {
   LifeBucket? _selectedBucket;
+  _TimelineAudience _audience = _TimelineAudience.all;
 
   @override
   Widget build(BuildContext context) {
@@ -78,8 +82,12 @@ class _TimelineScreenState extends State<TimelineScreen> {
                 },
                 onTapVibeCheck: () => showVibeCheckSheet(
                   context,
-                  onSubmit: (preset, note) async {
-                    await provider.logVibeCheck(preset, note: note);
+                  onSubmit: (preset, note, photoPath) async {
+                    await provider.logVibeCheck(
+                      preset,
+                      note: note,
+                      photoPath: photoPath,
+                    );
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -118,7 +126,87 @@ class _TimelineScreenState extends State<TimelineScreen> {
                 },
               ),
               const SizedBox(height: 12),
-              if (provider.mysteryClusters.isNotEmpty) ...[
+              _AudienceFilterBar(
+                selected: _audience,
+                friendCount: provider.closeCircle.length,
+                onChanged: (a) => setState(() => _audience = a),
+              ),
+              if (_audience != _TimelineAudience.me &&
+                  provider.closeGroups.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      ChoiceChip(
+                        label: const Text('All Groups'),
+                        selected: provider.activeGroupId == null,
+                        onSelected: (_) => provider.setActiveGroupId(null),
+                      ),
+                      const SizedBox(width: 8),
+                      for (final grp in provider.closeGroups) ...[
+                        ChoiceChip(
+                          label: Text('${grp.emoji} ${grp.name}'),
+                          selected: provider.activeGroupId == grp.id,
+                          onSelected: (_) => provider.setActiveGroupId(
+                            provider.activeGroupId == grp.id ? null : grp.id,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+              const SizedBox(height: 12),
+              if (_audience != _TimelineAudience.me) ...[
+                if (provider.filteredCircle.isNotEmpty) ...[
+                  for (final friend in provider.filteredCircle)
+                    _FriendPulseCard(
+                      friend: friend,
+                      onNudge: () async {
+                        final ok = await provider.nudgeCircleFriend(
+                          friend,
+                          emoji: '👋',
+                        );
+                        if (context.mounted) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                ok
+                                    ? 'Sent a quick nudge to ${friend.name}'
+                                    : 'Could not reach ${friend.name} right now',
+                              ),
+                            ),
+                          );
+                        }
+                      },
+                    ),
+                  const SizedBox(height: 8),
+                ] else if (_audience == _TimelineAudience.others) ...[
+                  const Card(
+                    child: Padding(
+                      padding: EdgeInsets.all(18),
+                      child: Row(
+                        children: [
+                          Icon(Icons.group_add_rounded,
+                              color: Color(0xFF60A5FA)),
+                          SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'No friends connected yet. Exchange a code in Mirror → Close Circle to see their vibes and progress here.',
+                              style: TextStyle(
+                                  fontSize: 13, color: Colors.white70),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ],
+              if (_audience != _TimelineAudience.others) ...[
+                if (provider.mysteryClusters.isNotEmpty) ...[
                 _MysteryClusterCard(
                   cluster: provider.mysteryClusters.first,
                   onClaim: (bucket) async {
@@ -172,6 +260,7 @@ class _TimelineScreenState extends State<TimelineScreen> {
                   filteredStays,
                   legs,
                 ),
+              ],
             ],
           ),
         );
@@ -477,6 +566,146 @@ class _TimelineScreenState extends State<TimelineScreen> {
             child: const Text('Save'),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _AudienceFilterBar extends StatelessWidget {
+  final _TimelineAudience selected;
+  final int friendCount;
+  final ValueChanged<_TimelineAudience> onChanged;
+
+  const _AudienceFilterBar({
+    required this.selected,
+    required this.friendCount,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      spacing: 8,
+      children: [
+        ChoiceChip(
+          label: const Text('All'),
+          selected: selected == _TimelineAudience.all,
+          onSelected: (_) => onChanged(_TimelineAudience.all),
+        ),
+        ChoiceChip(
+          label: const Text('Me'),
+          selected: selected == _TimelineAudience.me,
+          onSelected: (_) => onChanged(_TimelineAudience.me),
+        ),
+        ChoiceChip(
+          label: Text(friendCount > 0 ? 'Others ($friendCount)' : 'Others'),
+          selected: selected == _TimelineAudience.others,
+          onSelected: (_) => onChanged(_TimelineAudience.others),
+        ),
+      ],
+    );
+  }
+}
+
+class _FriendPulseCard extends StatelessWidget {
+  final DuoPartner friend;
+  final VoidCallback onNudge;
+
+  const _FriendPulseCard({
+    required this.friend,
+    required this.onNudge,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final hasVibe = friend.hasRecentVibe;
+    final badge = hasVibe && (friend.latestVibeEmoji?.isNotEmpty ?? false)
+        ? friend.latestVibeEmoji!
+        : (friend.name.isNotEmpty ? friend.name.trim()[0].toUpperCase() : 'F');
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                CircleAvatar(
+                  radius: 20,
+                  backgroundColor: const Color(0xFF8B5CF6).withOpacity(0.18),
+                  child: Text(badge, style: const TextStyle(fontSize: 18)),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        friend.name,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Lv ${friend.level} ${friend.levelTitle} · 🔥 ${friend.streakDays}d · ${friend.formattedReclaimedHours}h saved',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.white60,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                IconButton(
+                  onPressed: onNudge,
+                  tooltip: 'Send Nudge',
+                  icon: const Icon(
+                    Icons.waving_hand_rounded,
+                    color: Color(0xFF22F3A8),
+                    size: 20,
+                  ),
+                ),
+              ],
+            ),
+            if (friend.hasLiveStatus) ...[
+              const SizedBox(height: 8),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF22F3A8).withOpacity(0.12),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '⚡ ${friend.liveStatus}',
+                  style: const TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF22F3A8),
+                  ),
+                ),
+              ),
+            ],
+            if (hasVibe) ...[
+              const SizedBox(height: 8),
+              Text(
+                '${friend.latestVibeEmoji ?? '✨'} ${friend.latestVibeLabel}${(friend.latestVibeNote != null && friend.latestVibeNote!.isNotEmpty) ? ' — "${friend.latestVibeNote}"' : ''}',
+                style: const TextStyle(fontSize: 13, color: Colors.white70),
+              ),
+            ],
+            if (friend.topActivities.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Text(
+                'Top: ${friend.topActivities.take(3).join(' · ')}',
+                style: const TextStyle(fontSize: 11, color: Colors.white54),
+              ),
+            ],
+          ],
+        ),
       ),
     );
   }
@@ -872,9 +1101,7 @@ class _ClubbedStayCardState extends State<_ClubbedStayCard> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            sessions.length > 1
-                                ? activeStay.placeLabel
-                                : activeStay.effectiveLabel,
+                            activeStay.placeLabel,
                             maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(

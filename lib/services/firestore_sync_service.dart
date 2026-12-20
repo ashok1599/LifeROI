@@ -309,6 +309,109 @@ class FirestoreSyncService {
         .map((doc) => doc.data());
   }
 
+  // --- Public & Close Groups (Admin-Approved Join Requests) ---
+
+  Future<void> publishGroup(
+    String groupCode,
+    Map<String, dynamic> groupData,
+  ) async {
+    if (!await isEnabled() || !await initialize()) return;
+    final docId = groupCode.trim().toUpperCase();
+    if (docId.isEmpty) return;
+    try {
+      await FirebaseFirestore.instance
+          .collection('groups')
+          .doc(docId)
+          .set(groupData, SetOptions(merge: true));
+    } catch (e) {
+      _lastError = e.toString();
+    }
+  }
+
+  Future<Map<String, dynamic>?> fetchGroupByCode(String groupCode) async {
+    if (!await isEnabled() || !await initialize()) return null;
+    final docId = groupCode.trim().toUpperCase();
+    if (docId.isEmpty) return null;
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('groups')
+          .doc(docId)
+          .get()
+          .timeout(const Duration(seconds: 6));
+      return doc.data();
+    } catch (e) {
+      _lastError = e.toString();
+      return null;
+    }
+  }
+
+  Future<List<Map<String, dynamic>>> listPublicGroups({int limit = 20}) async {
+    if (!await isEnabled() || !await initialize()) return const [];
+    try {
+      final snap = await FirebaseFirestore.instance
+          .collection('groups')
+          .where('isPublic', isEqualTo: true)
+          .limit(limit)
+          .get()
+          .timeout(const Duration(seconds: 6));
+      return snap.docs.map((d) => d.data()).toList();
+    } catch (e) {
+      _lastError = e.toString();
+      return const [];
+    }
+  }
+
+  Future<bool> requestJoinGroup({
+    required String groupCode,
+    required String requesterCode,
+    required String requesterName,
+  }) async {
+    if (!await isEnabled() || !await initialize()) return false;
+    final docId = groupCode.trim().toUpperCase();
+    final reqCode = requesterCode.trim().toUpperCase();
+    if (docId.isEmpty || reqCode.isEmpty) return false;
+    try {
+      await FirebaseFirestore.instance.collection('groups').doc(docId).set({
+        'pendingRequests': {
+          reqCode: {
+            'code': reqCode,
+            'name': requesterName.trim().isEmpty ? 'Friend' : requesterName.trim(),
+            'requestedAt': DateTime.now().toIso8601String(),
+          },
+        },
+      }, SetOptions(merge: true));
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      return false;
+    }
+  }
+
+  Future<bool> resolveGroupJoinRequest({
+    required String groupCode,
+    required String requesterCode,
+    required bool approve,
+  }) async {
+    if (!await isEnabled() || !await initialize()) return false;
+    final docId = groupCode.trim().toUpperCase();
+    final reqCode = requesterCode.trim().toUpperCase();
+    if (docId.isEmpty || reqCode.isEmpty) return false;
+    try {
+      final ref = FirebaseFirestore.instance.collection('groups').doc(docId);
+      final updates = <String, dynamic>{
+        'pendingRequests.$reqCode': FieldValue.delete(),
+      };
+      if (approve) {
+        updates['memberCodes'] = FieldValue.arrayUnion([reqCode]);
+      }
+      await ref.update(updates);
+      return true;
+    } catch (e) {
+      _lastError = e.toString();
+      return false;
+    }
+  }
+
   Future<void> clearRemoteData() async {
     if (!await isEnabled() || !await initialize()) return;
     final uid = await _ensureUid();

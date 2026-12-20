@@ -122,10 +122,12 @@ class DuoService {
 
   static const String _partnerKey = 'accountability_duo_partner_v1';
   static const String _circleKey = 'close_circle_partners_v1';
+  static const String _groupsKey = 'close_groups_v1';
   static const String _myCodeKey = 'my_unique_connect_code_v1';
-  static const int maxCircleSize = 5;
+  static const int maxCircleSize = 20;
   static const String _prefix = 'LIFEROI-';
   static const String _shortPrefix = 'ROI-';
+  static const String _groupPrefix = 'GRP-';
   static const String _alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
   /// Generates a deterministic 6-char connect code (e.g. `ROI-A7K9M2`) from [uid].
@@ -591,5 +593,323 @@ class DuoService {
       if (DateTime.now().difference(at).inHours >= 24) return null;
       return (from: from, at: at);
     });
+  }
+
+  // --- Multiple Close Groups & Admin-Approved Public Groups ---
+
+  String generateGroupCode() {
+    final rng = math.Random.secure();
+    final chars =
+        List.generate(6, (_) => _alphabet[rng.nextInt(_alphabet.length)]).join();
+    return '$_groupPrefix$chars';
+  }
+
+  Future<List<CloseGroup>> loadGroups() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_groupsKey);
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final list = jsonDecode(raw) as List<dynamic>;
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(CloseGroup.fromJson)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> saveGroups(List<CloseGroup> groups) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(
+      _groupsKey,
+      jsonEncode(groups.map((g) => g.toJson()).toList()),
+    );
+  }
+
+  Future<CloseGroup> createGroup({
+    required String name,
+    String emoji = '👥',
+    required String adminCode,
+    bool isPublic = false,
+    List<String> initialMemberCodes = const [],
+  }) async {
+    final cleanName = name.trim().isEmpty ? 'Close Group' : name.trim();
+    final cleanAdmin = adminCode.trim().toUpperCase();
+    final code = generateGroupCode();
+    final members = <String>{
+      if (cleanAdmin.isNotEmpty) cleanAdmin,
+      ...initialMemberCodes.map((c) => c.trim().toUpperCase()).where((c) => c.isNotEmpty),
+    }.toList();
+
+    final group = CloseGroup(
+      id: 'grp_${DateTime.now().millisecondsSinceEpoch}',
+      name: cleanName,
+      emoji: emoji.trim().isEmpty ? '👥' : emoji.trim(),
+      code: code,
+      adminCode: cleanAdmin,
+      isPublic: isPublic,
+      memberCodes: members,
+      createdAt: DateTime.now(),
+    );
+
+    final current = await loadGroups();
+    final updated = [...current, group];
+    await saveGroups(updated);
+
+    if (isPublic) {
+      await FirestoreSyncService.instance.publishGroup(code, group.toJson());
+    }
+    return group;
+  }
+
+  Future<List<CloseGroup>> deleteGroup(String groupId) async {
+    final current = await loadGroups();
+    final updated = current.where((g) => g.id != groupId).toList();
+    await saveGroups(updated);
+    return updated;
+  }
+
+  Future<List<CloseGroup>> toggleMemberInGroup({
+    required String groupId,
+    required String memberCode,
+  }) async {
+    final cleanMember = memberCode.trim().toUpperCase();
+    final current = await loadGroups();
+    final updated = <CloseGroup>[];
+    for (final g in current) {
+      if (g.id != groupId) {
+        updated.add(g);
+        continue;
+      }
+      final nextMembers = List<String>.from(g.memberCodes);
+      if (nextMembers.contains(cleanMember)) {
+        nextMembers.remove(cleanMember);
+      } else {
+        nextMembers.add(cleanMember);
+      }
+      final nextGroup = g.copyWith(memberCodes: nextMembers);
+      updated.add(nextGroup);
+      if (nextGroup.isPublic) {
+        await FirestoreSyncService.instance.publishGroup(
+          nextGroup.code,
+          nextGroup.toJson(),
+        );
+      }
+    }
+    await saveGroups(updated);
+    return updated;
+  }
+
+  Future<List<CloseGroup>> fetchPublicGroups() async {
+    final docs = await FirestoreSyncService.instance.listPublicGroups();
+    return docs.map(CloseGroup.fromJson).toList();
+  }
+
+  Future<({bool ok, String message})> requestJoinPublicGroup({
+    required String groupCode,
+    required String myCode,
+    required String myName,
+  }) async {
+    final cleanGroup = groupCode.trim().toUpperCase();
+    if (cleanGroup.isEmpty) {
+      return (ok: false, message: 'Enter a valid group code (e.g. GRP-XXXXXX).');
+    }
+    final data = await FirestoreSyncService.instance.fetchGroupByCode(cleanGroup);
+    if (data == null) {
+      return (ok: false, message: 'No public group found for $cleanGroup.');
+    }
+    final group = CloseGroup.fromJson(data);
+    if (!group.isPublic) {
+      return (ok: false, message: 'This group is private and invite-only.');
+    }
+    final cleanMyCode = myCode.trim().toUpperCase();
+    if (group.memberCodes.contains(cleanMyCode)) {
+      return (ok: true, message: 'You are already a member of ${group.name}.');
+    }
+    final ok = await FirestoreSyncService.instance.requestJoinGroup(
+      groupCode: cleanGroup,
+      requesterCode: cleanMyCode,
+      requesterName: myName,
+    );
+    return ok
+        ? (
+            ok: true,
+            message: 'Join request sent to ${group.name} admin for approval.',
+          )
+        : (ok: false, message: 'Could not send request. Try again when online.');
+  }
+
+  /// Syncs local groups with Firestore to pull incoming join requests (for admins)
+  /// and newly approved memberships (for public groups).
+  Future<List<CloseGroup>> syncGroupsWithRemote(String myCode) async {
+    final local = await loadGroups();
+    final updated = <CloseGroup>[];
+    for (final g in local) {
+      if (!g.isPublic) {
+        updated.add(g);
+        continue;
+      }
+      final remoteData =
+          await FirestoreSyncService.instance.fetchGroupByCode(g.code);
+      if (remoteData != null) {
+        updated.add(CloseGroup.fromJson(remoteData));
+      } else {
+        updated.add(g);
+      }
+    }
+    await saveGroups(updated);
+    return updated;
+  }
+
+  Future<List<CloseGroup>> resolveJoinRequest({
+    required CloseGroup group,
+    required String requesterCode,
+    required bool approve,
+  }) async {
+    final reqUpper = requesterCode.trim().toUpperCase();
+    await FirestoreSyncService.instance.resolveGroupJoinRequest(
+      groupCode: group.code,
+      requesterCode: reqUpper,
+      approve: approve,
+    );
+
+    final nextPending = group.pendingRequests
+        .where((r) => r.code.toUpperCase() != reqUpper)
+        .toList();
+    final nextMembers = List<String>.from(group.memberCodes);
+    if (approve && !nextMembers.contains(reqUpper)) {
+      nextMembers.add(reqUpper);
+    }
+    final updatedGroup = group.copyWith(
+      memberCodes: nextMembers,
+      pendingRequests: nextPending,
+    );
+
+    final current = await loadGroups();
+    final updated = current
+        .map((g) => g.id == group.id ? updatedGroup : g)
+        .toList();
+    await saveGroups(updated);
+    return updated;
+  }
+}
+
+class GroupJoinRequest {
+  final String code;
+  final String name;
+  final DateTime requestedAt;
+
+  const GroupJoinRequest({
+    required this.code,
+    required this.name,
+    required this.requestedAt,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'code': code,
+        'name': name,
+        'requestedAt': requestedAt.toIso8601String(),
+      };
+
+  factory GroupJoinRequest.fromJson(Map<String, dynamic> json) =>
+      GroupJoinRequest(
+        code: (json['code'] as String?)?.trim().toUpperCase() ?? '',
+        name: (json['name'] as String?) ?? 'Friend',
+        requestedAt:
+            DateTime.tryParse((json['requestedAt'] as String?) ?? '') ??
+                DateTime.now(),
+      );
+}
+
+class CloseGroup {
+  final String id;
+  final String name;
+  final String emoji;
+  final String code;
+  final String adminCode;
+  final bool isPublic;
+  final List<String> memberCodes;
+  final List<GroupJoinRequest> pendingRequests;
+  final DateTime createdAt;
+
+  const CloseGroup({
+    required this.id,
+    required this.name,
+    required this.emoji,
+    required this.code,
+    required this.adminCode,
+    required this.isPublic,
+    this.memberCodes = const [],
+    this.pendingRequests = const [],
+    required this.createdAt,
+  });
+
+  bool isAdmin(String myCode) =>
+      myCode.trim().isNotEmpty &&
+      adminCode.trim().toUpperCase() == myCode.trim().toUpperCase();
+
+  CloseGroup copyWith({
+    String? name,
+    String? emoji,
+    bool? isPublic,
+    List<String>? memberCodes,
+    List<GroupJoinRequest>? pendingRequests,
+  }) {
+    return CloseGroup(
+      id: id,
+      name: name ?? this.name,
+      emoji: emoji ?? this.emoji,
+      code: code,
+      adminCode: adminCode,
+      isPublic: isPublic ?? this.isPublic,
+      memberCodes: memberCodes ?? this.memberCodes,
+      pendingRequests: pendingRequests ?? this.pendingRequests,
+      createdAt: createdAt,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'emoji': emoji,
+        'code': code,
+        'adminCode': adminCode,
+        'isPublic': isPublic,
+        'memberCodes': memberCodes,
+        'pendingRequests': {
+          for (final r in pendingRequests) r.code: r.toJson(),
+        },
+        'createdAt': createdAt.toIso8601String(),
+      };
+
+  factory CloseGroup.fromJson(Map<String, dynamic> json) {
+    final rawMembers = json['memberCodes'] as List<dynamic>? ?? const [];
+    final rawPending = json['pendingRequests'];
+    final parsedPending = <GroupJoinRequest>[];
+    if (rawPending is Map) {
+      for (final entry in rawPending.values) {
+        if (entry is Map<String, dynamic>) {
+          parsedPending.add(GroupJoinRequest.fromJson(entry));
+        } else if (entry is Map) {
+          parsedPending.add(
+            GroupJoinRequest.fromJson(Map<String, dynamic>.from(entry)),
+          );
+        }
+      }
+    }
+    return CloseGroup(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? 'Close Group',
+      emoji: (json['emoji'] as String?) ?? '👥',
+      code: (json['code'] as String?) ?? '',
+      adminCode: (json['adminCode'] as String?) ?? '',
+      isPublic: json['isPublic'] as bool? ?? false,
+      memberCodes: rawMembers.map((e) => e.toString().toUpperCase()).toList(),
+      pendingRequests: parsedPending,
+      createdAt:
+          DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
+              DateTime.now(),
+    );
   }
 }

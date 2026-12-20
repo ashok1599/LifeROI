@@ -1,5 +1,6 @@
 package com.liferoi.app
 
+import android.app.Activity
 import android.app.AppOpsManager
 import android.app.usage.UsageStatsManager
 import android.content.Context
@@ -10,6 +11,7 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Process
+import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
@@ -20,6 +22,12 @@ import java.io.File
 class MainActivity : FlutterFragmentActivity() {
     private var pendingAction: String? = null
     private var deepLinkChannel: MethodChannel? = null
+    private var pendingCameraResult: MethodChannel.Result? = null
+    private var pendingPhotoPath: String? = null
+
+    companion object {
+        private const val REQ_CAPTURE_PHOTO = 9042
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -56,6 +64,17 @@ class MainActivity : FlutterFragmentActivity() {
         ).setMethodCallHandler { call, result ->
             if (call.method == "getCurrentSsid") {
                 result.success(getConnectedWifiSsid())
+            } else {
+                result.notImplemented()
+            }
+        }
+
+        MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger,
+            "com.liferoi.app/camera"
+        ).setMethodCallHandler { call, result ->
+            if (call.method == "capturePhoto") {
+                launchCameraCapture(result)
             } else {
                 result.notImplemented()
             }
@@ -228,6 +247,58 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
         return (totalMs / 60000L).toInt()
+    }
+
+    private fun launchCameraCapture(result: MethodChannel.Result) {
+        if (pendingCameraResult != null) {
+            result.success(null)
+            return
+        }
+        try {
+            val dir = File(cacheDir, "journal_photos").apply { mkdirs() }
+            val photoFile = File(dir, "vibe_${System.currentTimeMillis()}.jpg")
+            val uri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                photoFile
+            )
+            val intent = Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                putExtra(MediaStore.EXTRA_OUTPUT, uri)
+                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (intent.resolveActivity(packageManager) == null) {
+                result.success(null)
+                return
+            }
+            pendingCameraResult = result
+            pendingPhotoPath = photoFile.absolutePath
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, REQ_CAPTURE_PHOTO)
+        } catch (_: Exception) {
+            pendingCameraResult = null
+            pendingPhotoPath = null
+            result.success(null)
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_CAPTURE_PHOTO) {
+            val cb = pendingCameraResult
+            val path = pendingPhotoPath
+            pendingCameraResult = null
+            pendingPhotoPath = null
+            if (resultCode == Activity.RESULT_OK && path != null && File(path).exists()) {
+                cb?.success(path)
+            } else {
+                if (path != null) {
+                    try { File(path).delete() } catch (_: Exception) {}
+                }
+                cb?.success(null)
+            }
+        }
     }
 
     private fun getConnectedWifiSsid(): String? {

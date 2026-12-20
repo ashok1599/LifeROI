@@ -471,6 +471,8 @@ class _WeeklyDigestScreenState extends State<WeeklyDigestScreen> {
                 );
               },
             ),
+            const SizedBox(height: 12),
+            _CloseGroupsPanel(provider: provider),
           ],
         ),
         );
@@ -1827,6 +1829,319 @@ class _EnergySection extends StatelessWidget {
               }),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _CloseGroupsPanel extends StatelessWidget {
+  final LifeRoiProvider provider;
+
+  const _CloseGroupsPanel({required this.provider});
+
+  @override
+  Widget build(BuildContext context) {
+    final groups = provider.closeGroups;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.workspaces_rounded,
+                    color: Color(0xFF22F3A8), size: 20),
+                const SizedBox(width: 8),
+                const Expanded(
+                  child: Text(
+                    'Close Groups',
+                    style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  ),
+                ),
+                TextButton.icon(
+                  onPressed: () => _showJoinPublicGroupDialog(context),
+                  icon: const Icon(Icons.public_rounded, size: 16),
+                  label: const Text('Join Public'),
+                ),
+                FilledButton.tonalIcon(
+                  onPressed: () => _showCreateGroupDialog(context),
+                  icon: const Icon(Icons.add_rounded, size: 16),
+                  label: const Text('New'),
+                ),
+              ],
+            ),
+            if (groups.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(top: 6),
+                child: Text(
+                  'Create custom groups (Family, Gym, Work) or join a Public Group (admin approval required).',
+                  style: TextStyle(fontSize: 12, color: Colors.white60),
+                ),
+              )
+            else ...[
+              const SizedBox(height: 10),
+              for (final g in groups) ...[
+                Container(
+                  margin: const EdgeInsets.only(bottom: 10),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withOpacity(0.04),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: Colors.white12),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Text(g.emoji, style: const TextStyle(fontSize: 18)),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  g.name,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                                Text(
+                                  g.isPublic
+                                      ? 'Public · ${g.code} · ${g.memberCodes.length} members'
+                                      : 'Private · ${g.memberCodes.length} members',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: Colors.white60,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          if (g.isPublic)
+                            IconButton(
+                              icon: const Icon(Icons.copy_rounded, size: 16),
+                              tooltip: 'Copy Group Code',
+                              onPressed: () {
+                                Clipboard.setData(ClipboardData(text: g.code));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('Copied ${g.code}'),
+                                  ),
+                                );
+                              },
+                            ),
+                          IconButton(
+                            icon: const Icon(Icons.delete_outline_rounded,
+                                size: 18, color: Colors.white54),
+                            tooltip: 'Delete Group',
+                            onPressed: () => provider.deleteCloseGroup(g.id),
+                          ),
+                        ],
+                      ),
+                      if (provider.closeCircle.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          children: provider.closeCircle.map((friend) {
+                            final fCode = friend.code?.toUpperCase() ?? '';
+                            final inGroup = fCode.isNotEmpty &&
+                                g.memberCodes.contains(fCode);
+                            return FilterChip(
+                              label: Text(
+                                friend.name,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              selected: inGroup,
+                              visualDensity: VisualDensity.compact,
+                              onSelected: fCode.isEmpty
+                                  ? null
+                                  : (_) => provider.toggleMemberInGroup(
+                                        groupId: g.id,
+                                        memberCode: fCode,
+                                      ),
+                            );
+                          }).toList(),
+                        ),
+                      ],
+                      if (g.isAdmin(provider.myConnectCode) &&
+                          g.pendingRequests.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        const Text(
+                          'Pending Admin Approval',
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: Color(0xFFFBBF24),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        for (final req in g.pendingRequests)
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  '${req.name} (${req.code})',
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                              ),
+                              TextButton(
+                                onPressed: () =>
+                                    provider.resolveGroupJoinRequest(
+                                  group: g,
+                                  requesterCode: req.code,
+                                  approve: false,
+                                ),
+                                child: const Text('Decline',
+                                    style: TextStyle(
+                                        fontSize: 11, color: Colors.white54)),
+                              ),
+                              FilledButton.tonal(
+                                onPressed: () =>
+                                    provider.resolveGroupJoinRequest(
+                                  group: g,
+                                  requesterCode: req.code,
+                                  approve: true,
+                                ),
+                                child: const Text('Approve',
+                                    style: TextStyle(fontSize: 11)),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showCreateGroupDialog(BuildContext context) async {
+    final nameCtrl = TextEditingController();
+    final emojiCtrl = TextEditingController(text: '👥');
+    var isPublic = false;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Create Close Group'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Group Name (e.g. Family, Gym Crew)',
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: emojiCtrl,
+                decoration: const InputDecoration(labelText: 'Emoji'),
+              ),
+              const SizedBox(height: 10),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Public Group', style: TextStyle(fontSize: 14)),
+                subtitle: const Text(
+                  'Others can request to join; you approve as admin',
+                  style: TextStyle(fontSize: 11),
+                ),
+                value: isPublic,
+                onChanged: (v) => setDialogState(() => isPublic = v),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                final name = nameCtrl.text.trim();
+                if (name.isEmpty) return;
+                Navigator.pop(ctx);
+                await provider.createCloseGroup(
+                  name: name,
+                  emoji: emojiCtrl.text.trim(),
+                  isPublic: isPublic,
+                );
+              },
+              child: const Text('Create'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showJoinPublicGroupDialog(BuildContext context) async {
+    final codeCtrl = TextEditingController();
+    await provider.refreshPublicGroups();
+    if (!context.mounted) return;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Join Public Group'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              controller: codeCtrl,
+              textCapitalization: TextCapitalization.characters,
+              decoration: const InputDecoration(
+                labelText: 'Group Code (e.g. GRP-AB12CD)',
+              ),
+            ),
+            if (provider.publicGroups.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              const Text(
+                'Discover Public Groups',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 6),
+              for (final pg in provider.publicGroups.take(4))
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Text(pg.emoji, style: const TextStyle(fontSize: 18)),
+                  title: Text(pg.name, style: const TextStyle(fontSize: 13)),
+                  subtitle: Text(pg.code, style: const TextStyle(fontSize: 11)),
+                  onTap: () => codeCtrl.text = pg.code,
+                ),
+            ],
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final code = codeCtrl.text.trim();
+              Navigator.pop(ctx);
+              final res = await provider.requestJoinPublicGroup(code);
+              if (context.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text(res.message)),
+                );
+              }
+            },
+            child: const Text('Request Join'),
+          ),
+        ],
       ),
     );
   }

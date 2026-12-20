@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -78,18 +79,18 @@ class JournalStoriesBar extends StatelessWidget {
                       color: const Color(0xFF10B981).withOpacity(0.45),
                     ),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
+                      const Icon(
                         Icons.add_reaction_outlined,
                         size: 13,
                         color: Color(0xFF6EE7B7),
                       ),
-                      SizedBox(width: 5),
+                      const SizedBox(width: 5),
                       Text(
-                        'Vibe Check',
-                        style: TextStyle(
+                        myLatestVibe != null ? 'Update Story' : 'Post Story',
+                        style: const TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
                           color: Color(0xFF6EE7B7),
@@ -101,6 +102,13 @@ class JournalStoriesBar extends StatelessWidget {
               ),
             ],
           ),
+          if (myLatestVibe == null) ...[
+            const SizedBox(height: 6),
+            const Text(
+              'Share a quick vibe, 1-line note, or photo — auto-expires in 24h.',
+              style: TextStyle(fontSize: 11, color: Colors.white54),
+            ),
+          ],
           const SizedBox(height: 12),
           SizedBox(
             height: 96,
@@ -111,8 +119,8 @@ class JournalStoriesBar extends StatelessWidget {
                   label: 'Your Day',
                   badgeText: myLatestVibe?.emoji ?? '✍️',
                   subLabel: myLatestVibe != null
-                      ? myLatestVibe.label
-                      : '${myReclaimedHours}h saved',
+                      ? '${myLatestVibe.label} · ${myLatestVibe.remainingLabel()}'
+                      : 'Tap to post',
                   gradientColors: const [
                     Color(0xFF10B981),
                     Color(0xFF8B5CF6),
@@ -171,8 +179,9 @@ class JournalStoriesBar extends StatelessWidget {
             ? '${todayVibes.first.emoji} ${todayVibes.first.label}'
             : 'Writing today\'s story',
         quote: todayVibes.isNotEmpty ? todayVibes.first.note : null,
+        photoPath: todayVibes.isNotEmpty ? todayVibes.first.photoPath : null,
         body: todayVibes.isNotEmpty
-            ? 'Stamped at ${DateFormat('h:mm a').format(todayVibes.first.timestamp)} · ${todayStays.length} places logged today.'
+            ? 'Stamped at ${DateFormat('h:mm a').format(todayVibes.first.timestamp)} · ${todayVibes.first.remainingLabel()} · ${todayStays.length} places logged today.'
             : 'You\'ve logged ${todayStays.length} places today and reclaimed ${myReclaimedHours}h this week.',
         metricLabel: 'STREAK & LEVEL',
         metricValue: '🔥 ${myProfile.streakDays}d · Lv ${myProfile.level}',
@@ -378,6 +387,7 @@ class _JournalPageData {
   final String eyebrow;
   final String title;
   final String? quote;
+  final String? photoPath;
   final String body;
   final List<({String label, double hours})> bars;
   final String metricLabel;
@@ -388,6 +398,7 @@ class _JournalPageData {
     required this.eyebrow,
     required this.title,
     this.quote,
+    this.photoPath,
     required this.body,
     this.bars = const [],
     required this.metricLabel,
@@ -570,6 +581,19 @@ class _JournalStoryModalState extends State<_JournalStoryModal> {
                                 height: 1.15,
                               ),
                             ),
+                            if (page.photoPath != null &&
+                                File(page.photoPath!).existsSync()) ...[
+                              const SizedBox(height: 12),
+                              ClipRRect(
+                                borderRadius: BorderRadius.circular(14),
+                                child: Image.file(
+                                  File(page.photoPath!),
+                                  height: 160,
+                                  width: double.infinity,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                            ],
                             if (page.quote != null && page.quote!.isNotEmpty) ...[
                               const SizedBox(height: 12),
                               Container(

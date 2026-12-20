@@ -5,6 +5,7 @@ import 'package:uuid/uuid.dart';
 import '../models/known_place.dart';
 import '../models/life_bucket.dart';
 import '../models/mood_rating.dart';
+import '../models/planned_event.dart';
 import '../models/stay_point.dart';
 import '../models/transit_leg.dart';
 import '../models/weekly_digest.dart';
@@ -22,6 +23,7 @@ import '../services/location_tracking_service.dart';
 import '../services/mystery_place_service.dart';
 import '../services/notification_service.dart';
 import '../services/place_activity_service.dart';
+import '../services/planned_event_service.dart';
 import '../services/reclaim_log_service.dart';
 import '../services/sync_orchestrator.dart';
 import '../services/usage_stats_service.dart';
@@ -43,7 +45,17 @@ class LifeRoiProvider extends ChangeNotifier {
       const SocialUsageSummary(hasPermission: false);
   DuoPartner? _duoPartner;
   List<DuoPartner> _closeCircle = [];
+  List<CloseGroup> _closeGroups = [];
+  String? _activeGroupId;
+  List<CloseGroup> _publicGroups = [];
   List<VibeCheckEntry> _todayVibes = [];
+  List<PlannedEvent> _plannedEvents = [];
+  PlannedAchievementStats _achievementStats = const PlannedAchievementStats(
+    totalEvents: 0,
+    completedCount: 0,
+    missedCount: 0,
+    upcomingCount: 0,
+  );
   ({String from, DateTime at})? _incomingNudge;
   List<({String code, String name})> _pendingFollowers = [];
   String? _liveTransitLabel;
@@ -70,7 +82,25 @@ class LifeRoiProvider extends ChangeNotifier {
   SocialUsageSummary get socialUsage => _socialUsage;
   DuoPartner? get duoPartner => _duoPartner;
   List<DuoPartner> get closeCircle => _closeCircle;
+  List<CloseGroup> get closeGroups => _closeGroups;
+  String? get activeGroupId => _activeGroupId;
+  List<CloseGroup> get publicGroups => _publicGroups;
+
+  List<DuoPartner> get filteredCircle {
+    if (_activeGroupId == null) return _closeCircle;
+    final grp = _closeGroups.where((g) => g.id == _activeGroupId).firstOrNull;
+    if (grp == null) return _closeCircle;
+    final set = grp.memberCodes.map((c) => c.toUpperCase()).toSet();
+    return _closeCircle
+        .where((p) => p.code != null && set.contains(p.code!.toUpperCase()))
+        .toList();
+  }
+
   List<VibeCheckEntry> get todayVibes => _todayVibes;
+  List<PlannedEvent> get plannedEvents => _plannedEvents;
+  List<PlannedEvent> get upcomingEvents =>
+      _plannedEvents.where((e) => e.isUpcoming).toList();
+  PlannedAchievementStats get achievementStats => _achievementStats;
   ({String from, DateTime at})? get incomingNudge => _incomingNudge;
   List<({String code, String name})> get pendingFollowers => _pendingFollowers;
   String? get liveTransitLabel => _liveTransitLabel;
@@ -128,10 +158,19 @@ class LifeRoiProvider extends ChangeNotifier {
       uid: AuthService.instance.currentUser?.uid,
     );
     _closeCircle = await DuoService.instance.loadCircle();
+    _closeGroups = await DuoService.instance.loadGroups();
     _duoPartner = _closeCircle.isNotEmpty
         ? _closeCircle.first
         : await DuoService.instance.loadPartner();
     _todayVibes = await VibeCheckService.instance.loadTodayEntries(now: now);
+    _plannedEvents = await PlannedEventService.instance.reconcileWithStays(
+      _stays,
+      now: now,
+    );
+    _achievementStats = PlannedEventService.instance.computeStats(
+      _plannedEvents,
+      now: now,
+    );
     await HomeWidgetService.instance.updateWidget(
       gamification: _gamification,
       weeklyReclaimedMinutes: _reclaimStats.totalMinutes,
@@ -180,6 +219,8 @@ class LifeRoiProvider extends ChangeNotifier {
         myCode: _myConnectCode,
         currentCircle: _closeCircle,
       );
+      _closeGroups =
+          await DuoService.instance.syncGroupsWithRemote(_myConnectCode);
       if (_pendingFollowers.isNotEmpty) {
         await NotificationService.instance.sendNewFollowerNotification(
           _pendingFollowers.first.name,
@@ -486,6 +527,7 @@ class LifeRoiProvider extends ChangeNotifier {
   Future<void> refreshCircle() async {
     await _publishMyDuoSnapshot();
     _closeCircle = await DuoService.instance.loadCircle();
+    _closeGroups = await DuoService.instance.loadGroups();
     _duoPartner = _closeCircle.isNotEmpty ? _closeCircle.first : null;
     if (_myConnectCode.isNotEmpty) {
       _incomingNudge =
@@ -494,6 +536,8 @@ class LifeRoiProvider extends ChangeNotifier {
         myCode: _myConnectCode,
         currentCircle: _closeCircle,
       );
+      _closeGroups =
+          await DuoService.instance.syncGroupsWithRemote(_myConnectCode);
     }
     notifyListeners();
   }
@@ -532,8 +576,16 @@ class LifeRoiProvider extends ChangeNotifier {
     await loadLast30Days();
   }
 
-  Future<void> logVibeCheck(VibePreset preset, {String? note}) async {
-    await VibeCheckService.instance.logVibe(preset: preset, note: note);
+  Future<void> logVibeCheck(
+    VibePreset preset, {
+    String? note,
+    String? photoPath,
+  }) async {
+    await VibeCheckService.instance.logVibe(
+      preset: preset,
+      note: note,
+      photoPath: photoPath,
+    );
     _todayVibes = await VibeCheckService.instance.loadTodayEntries();
     notifyListeners();
     await _publishMyDuoSnapshot();
@@ -595,6 +647,116 @@ class LifeRoiProvider extends ChangeNotifier {
       myCode: _myConnectCode,
       status: status,
     );
+  }
+
+  void setActiveGroupId(String? groupId) {
+    _activeGroupId = groupId;
+    notifyListeners();
+  }
+
+  Future<CloseGroup> createCloseGroup({
+    required String name,
+    String emoji = '👥',
+    bool isPublic = false,
+    List<String> memberCodes = const [],
+  }) async {
+    final grp = await DuoService.instance.createGroup(
+      name: name,
+      emoji: emoji,
+      adminCode: _myConnectCode,
+      isPublic: isPublic,
+      initialMemberCodes: memberCodes,
+    );
+    _closeGroups = await DuoService.instance.loadGroups();
+    notifyListeners();
+    return grp;
+  }
+
+  Future<void> deleteCloseGroup(String groupId) async {
+    _closeGroups = await DuoService.instance.deleteGroup(groupId);
+    if (_activeGroupId == groupId) _activeGroupId = null;
+    notifyListeners();
+  }
+
+  Future<void> toggleMemberInGroup({
+    required String groupId,
+    required String memberCode,
+  }) async {
+    _closeGroups = await DuoService.instance.toggleMemberInGroup(
+      groupId: groupId,
+      memberCode: memberCode,
+    );
+    notifyListeners();
+  }
+
+  Future<void> refreshPublicGroups() async {
+    _publicGroups = await DuoService.instance.fetchPublicGroups();
+    notifyListeners();
+  }
+
+  Future<({bool ok, String message})> requestJoinPublicGroup(
+    String groupCode,
+  ) async {
+    return DuoService.instance.requestJoinPublicGroup(
+      groupCode: groupCode,
+      myCode: _myConnectCode,
+      myName: _myDisplayName,
+    );
+  }
+
+  Future<void> resolveGroupJoinRequest({
+    required CloseGroup group,
+    required String requesterCode,
+    required bool approve,
+  }) async {
+    _closeGroups = await DuoService.instance.resolveJoinRequest(
+      group: group,
+      requesterCode: requesterCode,
+      approve: approve,
+    );
+    if (approve) {
+      await joinDuoWithResult(requesterCode);
+    }
+    notifyListeners();
+  }
+
+  Future<void> addPlannedEvent({
+    required String title,
+    required String placeName,
+    required double latitude,
+    required double longitude,
+    required LifeBucket bucket,
+    required DateTime scheduledAt,
+    int durationMinutes = 60,
+  }) async {
+    await PlannedEventService.instance.addEvent(
+      title: title,
+      placeName: placeName,
+      latitude: latitude,
+      longitude: longitude,
+      bucket: bucket,
+      scheduledAt: scheduledAt,
+      durationMinutes: durationMinutes,
+    );
+    _plannedEvents = await PlannedEventService.instance.loadEvents();
+    _achievementStats = PlannedEventService.instance.computeStats(_plannedEvents);
+    notifyListeners();
+  }
+
+  Future<void> setPlannedEventStatus(
+    String eventId,
+    PlannedEventStatus status,
+  ) async {
+    _plannedEvents =
+        await PlannedEventService.instance.setStatus(eventId, status);
+    _achievementStats = PlannedEventService.instance.computeStats(_plannedEvents);
+    notifyListeners();
+  }
+
+  Future<void> deletePlannedEvent(String eventId) async {
+    _plannedEvents = await PlannedEventService.instance.deleteEvent(eventId);
+    _achievementStats = PlannedEventService.instance.computeStats(_plannedEvents);
+    notifyListeners();
   }
 
   @override

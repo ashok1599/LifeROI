@@ -169,8 +169,9 @@ class _HomeShellState extends State<_HomeShell> {
     } else if (action == 'vibe_check') {
       showVibeCheckSheet(
         context,
-        onSubmit: (preset, note) =>
-            context.read<LifeRoiProvider>().logVibeCheck(preset, note: note),
+        onSubmit: (preset, note, photoPath) => context
+            .read<LifeRoiProvider>()
+            .logVibeCheck(preset, note: note, photoPath: photoPath),
       );
     }
   }

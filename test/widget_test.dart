@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:life_roi/models/known_place.dart';
 import 'package:life_roi/models/life_bucket.dart';
+import 'package:life_roi/models/planned_event.dart';
 import 'package:life_roi/models/stay_point.dart';
 import 'package:life_roi/models/transit_leg.dart';
 import 'package:life_roi/models/weekly_digest.dart';
@@ -19,6 +20,7 @@ import 'package:life_roi/services/home_widget_service.dart';
 import 'package:life_roi/services/if_then_rule_service.dart';
 import 'package:life_roi/services/mystery_place_service.dart';
 import 'package:life_roi/services/place_activity_service.dart';
+import 'package:life_roi/services/planned_event_service.dart';
 import 'package:life_roi/services/reclaim_log_service.dart';
 import 'package:life_roi/services/usage_stats_service.dart';
 import 'package:life_roi/services/vibe_check_service.dart';
@@ -391,14 +393,17 @@ void main() {
     expect(find.text('Doomscrolling'), findsOneWidget);
 
     // Select multiple activities.
+    await tester.ensureVisible(find.text('Working from Home'));
     await tester.tap(find.text('Working from Home'));
     await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Doomscrolling'));
     await tester.tap(find.text('Doomscrolling'));
     await tester.pumpAndSettle();
 
     expect(find.text('Activities (2 selected)'), findsOneWidget);
     expect(find.text('Explore alternatives to Doomscrolling'), findsOneWidget);
 
+    await tester.ensureVisible(find.text('Fitness'));
     await tester.tap(find.text('Fitness'));
     await tester.pumpAndSettle();
 
@@ -614,12 +619,13 @@ void main() {
     expect(today.first.note, 'Shipped Close Circle');
   });
 
-  test('DuoService Close Circle supports up to 5 friends', () async {
+  test('DuoService Close Circle supports up to maxCircleSize friends',
+      () async {
     SharedPreferences.setMockInitialValues({});
-    for (var i = 1; i <= 5; i++) {
+    for (var i = 1; i <= DuoService.maxCircleSize; i++) {
       final res = await DuoService.instance.addPartnerToCircle(
         DuoPartner(
-          code: 'ROI-00000$i',
+          code: 'ROI-0000${i.toString().padLeft(2, '0')}',
           name: 'Friend $i',
           level: i,
           levelTitle: 'Explorer',
@@ -632,8 +638,8 @@ void main() {
     }
     final extra = await DuoService.instance.addPartnerToCircle(
       DuoPartner(
-        code: 'ROI-000006',
-        name: 'Friend 6',
+        code: 'ROI-999999',
+        name: 'Friend Extra',
         level: 1,
         levelTitle: 'Explorer',
         streakDays: 1,
@@ -642,7 +648,7 @@ void main() {
       ),
     );
     expect(extra.error, isNotNull);
-    expect(extra.circle.length, 5);
+    expect(extra.circle.length, DuoService.maxCircleSize);
   });
 
   test('AppUpdateService.isVersionNewer compares semantic versions accurately', () {
@@ -772,5 +778,144 @@ void main() {
     final restored = DuoPartner.fromJson(partner.toJson());
     expect(restored.liveStatus, 'In 15m Swap Timer');
     expect(restored.hasLiveStatus, isTrue);
+  });
+
+  test('VibeCheckService auto-expires stories after 24 hours', () async {
+    SharedPreferences.setMockInitialValues({});
+    final t0 = DateTime(2026, 12, 20, 10, 0);
+    await VibeCheckService.instance.logVibe(
+      preset: VibeCheckService.presets.first,
+      note: 'Morning focus',
+      now: t0,
+    );
+
+    final activeBefore = await VibeCheckService.instance.loadEntries(
+      now: t0.add(const Duration(hours: 23)),
+    );
+    expect(activeBefore.length, 1);
+    expect(activeBefore.first.remainingLabel(t0.add(const Duration(hours: 23))),
+        '1h left');
+
+    final activeAfter = await VibeCheckService.instance.loadEntries(
+      now: t0.add(const Duration(hours: 25)),
+    );
+    expect(activeAfter, isEmpty);
+  });
+
+  test('DuoService supports multiple close groups and admin join approval',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final family = await DuoService.instance.createGroup(
+      name: 'Family',
+      emoji: '🏡',
+      adminCode: 'ROI-ADMIN1',
+      isPublic: false,
+    );
+    final gym = await DuoService.instance.createGroup(
+      name: 'Gym Crew',
+      emoji: '🏋️',
+      adminCode: 'ROI-ADMIN1',
+      isPublic: true,
+    );
+
+    final groups = await DuoService.instance.loadGroups();
+    expect(groups.length, 2);
+    expect(gym.isAdmin('ROI-ADMIN1'), isTrue);
+    expect(gym.isPublic, isTrue);
+
+    await DuoService.instance.toggleMemberInGroup(
+      groupId: family.id,
+      memberCode: 'ROI-SIS999',
+    );
+    final afterToggle = await DuoService.instance.loadGroups();
+    expect(
+      afterToggle.firstWhere((g) => g.id == family.id).memberCodes,
+      contains('ROI-SIS999'),
+    );
+
+    // Simulate a pending public group join request & admin approval.
+    final withPending = gym.copyWith(
+      pendingRequests: [
+        GroupJoinRequest(
+          code: 'ROI-NEW777',
+          name: 'Alex',
+          requestedAt: DateTime.now(),
+        ),
+      ],
+    );
+    final resolved = await DuoService.instance.resolveJoinRequest(
+      group: withPending,
+      requesterCode: 'ROI-NEW777',
+      approve: true,
+    );
+    final updatedGym = resolved.firstWhere((g) => g.id == gym.id);
+    expect(updatedGym.pendingRequests, isEmpty);
+    expect(updatedGym.memberCodes, contains('ROI-NEW777'));
+  });
+
+  test('PlannedEventService reconciles stays and computes achievement ratio',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final now = DateTime(2026, 12, 20, 18, 0);
+    await PlannedEventService.instance.saveEvents([
+      PlannedEvent(
+        id: 'ev1',
+        title: 'Gym Session',
+        placeName: 'Gold Gym',
+        latitude: 12.9716,
+        longitude: 77.5946,
+        bucket: LifeBucket.fitness,
+        scheduledAt: now.subtract(const Duration(hours: 3)),
+        durationMinutes: 60,
+        createdAt: now.subtract(const Duration(days: 1)),
+      ),
+      PlannedEvent(
+        id: 'ev2',
+        title: 'Coffee Catchup',
+        placeName: 'Blue Tokai',
+        latitude: 12.9900,
+        longitude: 77.6200,
+        bucket: LifeBucket.thirdPlaceSocial,
+        scheduledAt: now.subtract(const Duration(hours: 5)),
+        durationMinutes: 60,
+        createdAt: now.subtract(const Duration(days: 1)),
+      ),
+      PlannedEvent(
+        id: 'ev3',
+        title: 'Dinner',
+        placeName: 'Bistro',
+        latitude: 12.9800,
+        longitude: 77.6000,
+        bucket: LifeBucket.thirdPlaceSocial,
+        scheduledAt: now.add(const Duration(hours: 2)),
+        durationMinutes: 60,
+        createdAt: now,
+      ),
+    ]);
+
+    final stays = [
+      StayPoint(
+        id: 's-gym',
+        placeLabel: 'Gold Gym',
+        bucket: LifeBucket.fitness,
+        latitude: 12.9716,
+        longitude: 77.5946,
+        startTime: now.subtract(const Duration(hours: 3)),
+        endTime: now.subtract(const Duration(hours: 2)),
+      ),
+    ];
+
+    final reconciled = await PlannedEventService.instance.reconcileWithStays(
+      stays,
+      now: now,
+    );
+    final stats = PlannedEventService.instance.computeStats(
+      reconciled,
+      now: now,
+    );
+    expect(stats.completedCount, 1);
+    expect(stats.missedCount, 1);
+    expect(stats.upcomingCount, 1);
+    expect(stats.percent, 50);
   });
 }
