@@ -22,6 +22,7 @@ import '../services/notification_service.dart';
 import '../services/place_activity_service.dart';
 import '../services/reclaim_log_service.dart';
 import '../services/usage_stats_service.dart';
+import '../services/vibe_check_service.dart';
 
 class LifeRoiProvider extends ChangeNotifier {
   static const _uuid = Uuid();
@@ -39,6 +40,9 @@ class LifeRoiProvider extends ChangeNotifier {
   SocialUsageSummary _socialUsage =
       const SocialUsageSummary(hasPermission: false);
   DuoPartner? _duoPartner;
+  List<DuoPartner> _closeCircle = [];
+  List<VibeCheckEntry> _todayVibes = [];
+  String _myDisplayName = 'You';
   String _myConnectCode = '';
   bool _isLoading = false;
   bool _isTracking = false;
@@ -56,6 +60,9 @@ class LifeRoiProvider extends ChangeNotifier {
   CalendarFreeGap? get nextFreeGap => _nextFreeGap;
   SocialUsageSummary get socialUsage => _socialUsage;
   DuoPartner? get duoPartner => _duoPartner;
+  List<DuoPartner> get closeCircle => _closeCircle;
+  List<VibeCheckEntry> get todayVibes => _todayVibes;
+  String get myDisplayName => _myDisplayName;
   String get myConnectCode => _myConnectCode;
   bool get isLoading => _isLoading;
   bool get isTracking => _isTracking;
@@ -104,7 +111,11 @@ class LifeRoiProvider extends ChangeNotifier {
     _myConnectCode = await DuoService.instance.getOrCreateMyConnectCode(
       uid: AuthService.instance.currentUser?.uid,
     );
-    _duoPartner = await DuoService.instance.loadPartner();
+    _closeCircle = await DuoService.instance.loadCircle();
+    _duoPartner = _closeCircle.isNotEmpty
+        ? _closeCircle.first
+        : await DuoService.instance.loadPartner();
+    _todayVibes = await VibeCheckService.instance.loadTodayEntries(now: now);
     await HomeWidgetService.instance.updateWidget(
       gamification: _gamification,
       weeklyReclaimedMinutes: _reclaimStats.totalMinutes,
@@ -112,6 +123,10 @@ class LifeRoiProvider extends ChangeNotifier {
     );
 
     final prefs = await SharedPreferences.getInstance();
+    final savedNick = prefs.getString('profile_display_name')?.trim();
+    _myDisplayName = (savedNick != null && savedNick.isNotEmpty)
+        ? savedNick
+        : (AuthService.instance.currentUser?.displayName ?? 'You');
     _autoPilotEnabled = prefs.getBool(_autoPilotPref) ?? true;
 
     if (_autoPilotEnabled && !LocationTrackingService.instance.isRunning) {
@@ -349,7 +364,11 @@ class LifeRoiProvider extends ChangeNotifier {
     if (res.partner == null) {
       return (ok: false, error: res.error);
     }
-    await DuoService.instance.savePartner(res.partner!);
+    final added = await DuoService.instance.addPartnerToCircle(res.partner!);
+    if (added.error != null) {
+      return (ok: false, error: added.error);
+    }
+    _closeCircle = added.circle;
     _duoPartner = res.partner;
     notifyListeners();
     return (ok: true, error: null);
@@ -363,6 +382,25 @@ class LifeRoiProvider extends ChangeNotifier {
   Future<void> clearDuo() async {
     await DuoService.instance.clearPartner();
     _duoPartner = null;
+    notifyListeners();
+  }
+
+  Future<void> removeFromCircle(DuoPartner friend) async {
+    _closeCircle = await DuoService.instance.removeFromCircle(friend);
+    _duoPartner = _closeCircle.isNotEmpty ? _closeCircle.first : null;
+    notifyListeners();
+  }
+
+  Future<bool> nudgeCircleFriend(DuoPartner friend) async {
+    return DuoService.instance.sendNudge(
+      target: friend,
+      fromName: _myDisplayName,
+    );
+  }
+
+  Future<void> logVibeCheck(VibePreset preset, {String? note}) async {
+    await VibeCheckService.instance.logVibe(preset: preset, note: note);
+    _todayVibes = await VibeCheckService.instance.loadTodayEntries();
     notifyListeners();
   }
 

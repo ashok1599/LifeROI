@@ -19,6 +19,7 @@ import 'package:life_roi/services/if_then_rule_service.dart';
 import 'package:life_roi/services/place_activity_service.dart';
 import 'package:life_roi/services/reclaim_log_service.dart';
 import 'package:life_roi/services/usage_stats_service.dart';
+import 'package:life_roi/services/vibe_check_service.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -616,5 +617,50 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('7D'), findsOneWidget);
     expect(find.text('30D'), findsOneWidget);
+  });
+
+  test('VibeCheckService stamps and loads today journal vibes', () async {
+    SharedPreferences.setMockInitialValues({});
+    final now = DateTime(2026, 12, 20, 16, 30);
+    await VibeCheckService.instance.logVibe(
+      preset: VibeCheckService.presets.first,
+      note: 'Shipped Close Circle',
+      now: now,
+    );
+    final today = await VibeCheckService.instance.loadTodayEntries(now: now);
+    expect(today.length, 1);
+    expect(today.first.label, 'Deep Focus');
+    expect(today.first.note, 'Shipped Close Circle');
+  });
+
+  test('DuoService Close Circle supports up to 5 friends', () async {
+    SharedPreferences.setMockInitialValues({});
+    for (var i = 1; i <= 5; i++) {
+      final res = await DuoService.instance.addPartnerToCircle(
+        DuoPartner(
+          code: 'ROI-00000$i',
+          name: 'Friend $i',
+          level: i,
+          levelTitle: 'Explorer',
+          streakDays: i,
+          reclaimedMinutes: i * 30,
+          updatedAt: DateTime(2026, 12, 20),
+        ),
+      );
+      expect(res.error, isNull);
+    }
+    final extra = await DuoService.instance.addPartnerToCircle(
+      DuoPartner(
+        code: 'ROI-000006',
+        name: 'Friend 6',
+        level: 1,
+        levelTitle: 'Explorer',
+        streakDays: 1,
+        reclaimedMinutes: 15,
+        updatedAt: DateTime(2026, 12, 20),
+      ),
+    );
+    expect(extra.error, isNotNull);
+    expect(extra.circle.length, 5);
   });
 }

@@ -20,6 +20,7 @@ class NotificationService {
       'Gentle suggestions to replace long idle home stays';
   static const String _dailyCheckInPref = 'daily_checkin_reminders_enabled';
   static const int _dailyReminderId = 9001;
+  static const int _vibeCheckId = 9002;
 
   final Set<String> _nudgedStayIds = {};
 
@@ -189,6 +190,26 @@ class NotificationService {
       RepeatInterval.daily,
       const NotificationDetails(android: androidDetails, iOS: iosDetails),
       androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+    );
+  }
+
+  /// Sends a BeReal-style 1-Tap Vibe Check notification.
+  Future<void> sendVibeCheckPrompt() async {
+    await initialize();
+    const androidDetails = AndroidNotificationDetails(
+      _nudgeChannelId,
+      _nudgeChannelName,
+      channelDescription: _nudgeChannelDesc,
+      importance: Importance.defaultImportance,
+      priority: Priority.defaultPriority,
+    );
+    const iosDetails = DarwinNotificationDetails();
+
+    await _plugin.show(
+      _vibeCheckId,
+      'Quick Vibe Check ✨',
+      'What are you up to right now? Tap to stamp today\'s journal in 2 seconds.',
+      const NotificationDetails(android: androidDetails, iOS: iosDetails),
     );
   }
 

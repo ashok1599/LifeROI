@@ -10,6 +10,8 @@ import '../providers/life_roi_provider.dart';
 import '../services/activity_suggestions_service.dart';
 import '../services/calendar_service.dart';
 import '../services/place_activity_service.dart';
+import '../widgets/journal_stories_bar.dart';
+import '../widgets/vibe_check_sheet.dart';
 import 'swap_timer_screen.dart';
 
 class TimelineScreen extends StatefulWidget {
@@ -37,11 +39,45 @@ class _TimelineScreenState extends State<TimelineScreen> {
             ? stays
             : stays.where((s) => s.bucket == _selectedBucket).toList();
 
+        final now = DateTime.now();
+        final todayStays = stays
+            .where(
+              (s) =>
+                  s.startTime.year == now.year &&
+                  s.startTime.month == now.month &&
+                  s.startTime.day == now.day,
+            )
+            .toList();
+
         return RefreshIndicator(
           onRefresh: provider.loadLast30Days,
           child: ListView(
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
             children: [
+              JournalStoriesBar(
+                myName: provider.myDisplayName,
+                myProfile: provider.gamification,
+                myReclaimedHours: provider.reclaimStats.formattedHours,
+                todayStays: todayStays,
+                todayVibes: provider.todayVibes,
+                circle: provider.closeCircle,
+                onTapVibeCheck: () => showVibeCheckSheet(
+                  context,
+                  onSubmit: (preset, note) async {
+                    await provider.logVibeCheck(preset, note: note);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Stamped ${preset.emoji} ${preset.label} into today\'s journal',
+                          ),
+                        ),
+                      );
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(height: 14),
               if (provider.nextFreeGap != null) ...[
                 _FreeGapBanner(
                   gap: provider.nextFreeGap!,

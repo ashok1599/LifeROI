@@ -83,7 +83,9 @@ class DuoService {
   static final DuoService instance = DuoService._();
 
   static const String _partnerKey = 'accountability_duo_partner_v1';
+  static const String _circleKey = 'close_circle_partners_v1';
   static const String _myCodeKey = 'my_unique_connect_code_v1';
+  static const int maxCircleSize = 5;
   static const String _prefix = 'LIFEROI-';
   static const String _shortPrefix = 'ROI-';
   static const String _alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -317,5 +319,122 @@ class DuoService {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_partnerKey);
     await ApiGatewayClient.instance.clearDuoPartner();
+  }
+
+  String _partnerIdentity(DuoPartner p) {
+    if (p.code != null && p.code!.trim().isNotEmpty) {
+      return p.code!.trim().toUpperCase();
+    }
+    return 'name:${p.name.trim().toLowerCase()}';
+  }
+
+  /// Loads up to [maxCircleSize] Close Circle friends, migrating any legacy Duo partner.
+  Future<List<DuoPartner>> loadCircle() async {
+    final prefs = await SharedPreferences.getInstance();
+    final rawList = prefs.getString(_circleKey);
+    final circle = <DuoPartner>[];
+    if (rawList != null && rawList.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawList) as List<dynamic>;
+        for (final item in decoded) {
+          if (item is Map<String, dynamic>) {
+            circle.add(DuoPartner.fromJson(item));
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (circle.isEmpty) {
+      final legacy = await loadPartner();
+      if (legacy != null) {
+        circle.add(legacy);
+        await prefs.setString(
+          _circleKey,
+          jsonEncode(circle.map((e) => e.toJson()).toList()),
+        );
+      }
+      return circle;
+    }
+
+    // Refresh any ROI-XXXXXX friends live from Firestore.
+    var changed = false;
+    for (var i = 0; i < circle.length; i++) {
+      final p = circle[i];
+      if (p.code != null && p.code!.toUpperCase().startsWith(_shortPrefix)) {
+        final live = await FirestoreSyncService.instance
+            .lookupDuoProfileByCode(p.code!);
+        if (live != null) {
+          circle[i] = DuoPartner.fromJson({...live, 'c': p.code});
+          changed = true;
+        }
+      }
+    }
+    if (changed) {
+      await prefs.setString(
+        _circleKey,
+        jsonEncode(circle.map((e) => e.toJson()).toList()),
+      );
+    }
+    return circle;
+  }
+
+  Future<({List<DuoPartner> circle, String? error})> addPartnerToCircle(
+    DuoPartner partner,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final current = await loadCircle();
+    final id = _partnerIdentity(partner);
+    final idx = current.indexWhere((e) => _partnerIdentity(e) == id);
+    if (idx >= 0) {
+      current[idx] = partner;
+    } else {
+      if (current.length >= maxCircleSize) {
+        return (
+          circle: current,
+          error:
+              'Your Close Circle is full ($maxCircleSize friends max). Remove someone first.',
+        );
+      }
+      current.add(partner);
+    }
+    await prefs.setString(
+      _circleKey,
+      jsonEncode(current.map((e) => e.toJson()).toList()),
+    );
+    await savePartner(partner);
+    return (circle: current, error: null);
+  }
+
+  Future<List<DuoPartner>> removeFromCircle(DuoPartner partner) async {
+    final prefs = await SharedPreferences.getInstance();
+    final current = await loadCircle();
+    final id = _partnerIdentity(partner);
+    current.removeWhere((e) => _partnerIdentity(e) == id);
+    await prefs.setString(
+      _circleKey,
+      jsonEncode(current.map((e) => e.toJson()).toList()),
+    );
+    if (current.isEmpty) {
+      await clearPartner();
+    } else {
+      await savePartner(current.first);
+    }
+    return current;
+  }
+
+  /// Sends a gentle nudge to a friend's ROI-XXXXXX profile in Firestore.
+  Future<bool> sendNudge({
+    required DuoPartner target,
+    required String fromName,
+  }) async {
+    final code = target.code;
+    if (code == null || !code.toUpperCase().startsWith(_shortPrefix)) {
+      return false;
+    }
+    await FirestoreSyncService.instance.publishDuoProfile(code, {
+      'lastNudgeFrom': fromName.trim().isEmpty ? 'A friend' : fromName.trim(),
+      'lastNudgeAt': DateTime.now().toIso8601String(),
+    });
+    return true;
   }
 }

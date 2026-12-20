@@ -14,6 +14,7 @@ import '../services/activity_suggestions_service.dart';
 import '../services/duo_service.dart';
 import '../services/gamification_service.dart';
 import '../services/usage_stats_service.dart';
+import '../widgets/life_wrapped_sheet.dart';
 import 'swap_timer_screen.dart';
 
 class WeeklyDigestScreen extends StatefulWidget {
@@ -119,6 +120,64 @@ class _WeeklyDigestScreenState extends State<WeeklyDigestScreen> {
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
             children: [
               _GamificationCard(profile: provider.gamification),
+              const SizedBox(height: 12),
+              InkWell(
+                onTap: () => showLifeWrappedModal(
+                  context,
+                  digest: digest,
+                  gamification: provider.gamification,
+                  reclaimStats: provider.reclaimStats,
+                ),
+                borderRadius: BorderRadius.circular(18),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  decoration: BoxDecoration(
+                    gradient: const LinearGradient(
+                      colors: [Color(0xFF1F1638), Color(0xFF0E2924)],
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                    ),
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: const Color(0xFF22F3A8).withOpacity(0.35),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Text('✨', style: TextStyle(fontSize: 22)),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Weekly Life Wrapped',
+                              style: TextStyle(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 14,
+                              ),
+                            ),
+                            Text(
+                              '4 swipeable cards · ${provider.reclaimStats.formattedHours}h saved · ${provider.gamification.newPlacesThisMonth} new spots',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: Colors.white70,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(
+                        Icons.play_circle_fill_rounded,
+                        color: Color(0xFF22F3A8),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
               const SizedBox(height: 16),
               RepaintBoundary(
                 key: _mirrorCardKey,
@@ -360,14 +419,31 @@ class _WeeklyDigestScreenState extends State<WeeklyDigestScreen> {
             const SizedBox(height: 16),
             _AccountabilityDuoCard(
               myConnectCode: provider.myConnectCode,
+              myDisplayName: provider.myDisplayName,
               myProfile: provider.gamification,
+              myReclaimedMinutes: provider.reclaimStats.totalMinutes,
               myReclaimedHours: provider.reclaimStats.formattedHours,
               myDigest: digest,
               myStays: provider.stays,
               partner: provider.duoPartner,
+              circle: provider.closeCircle,
               onShareMyCode: () => _shareDuoCode(context, provider, digest),
               onJoinPartner: () => _showJoinDuoDialog(context, provider),
               onRemovePartner: provider.clearDuo,
+              onRemoveCircleFriend: provider.removeFromCircle,
+              onNudgeFriend: (friend) async {
+                final ok = await provider.nudgeCircleFriend(friend);
+                if (!context.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(
+                    content: Text(
+                      ok
+                          ? 'Sent a gentle nudge to ${friend.name} 👋'
+                          : 'Nudge recorded locally (link via ROI-XXXXXX for live nudges).',
+                    ),
+                  ),
+                );
+              },
             ),
           ],
         ),
@@ -763,29 +839,73 @@ class _GamificationCard extends StatelessWidget {
 
 class _AccountabilityDuoCard extends StatelessWidget {
   final String myConnectCode;
+  final String myDisplayName;
   final GamificationProfile myProfile;
+  final int myReclaimedMinutes;
   final String myReclaimedHours;
   final WeeklyDigest myDigest;
   final List<dynamic> myStays;
   final DuoPartner? partner;
+  final List<DuoPartner> circle;
   final VoidCallback onShareMyCode;
   final VoidCallback onJoinPartner;
   final VoidCallback onRemovePartner;
+  final Future<void> Function(DuoPartner friend) onRemoveCircleFriend;
+  final Future<void> Function(DuoPartner friend) onNudgeFriend;
 
   const _AccountabilityDuoCard({
     required this.myConnectCode,
+    required this.myDisplayName,
     required this.myProfile,
+    required this.myReclaimedMinutes,
     required this.myReclaimedHours,
     required this.myDigest,
     required this.myStays,
     required this.partner,
+    required this.circle,
     required this.onShareMyCode,
     required this.onJoinPartner,
     required this.onRemovePartner,
+    required this.onRemoveCircleFriend,
+    required this.onNudgeFriend,
   });
 
   @override
   Widget build(BuildContext context) {
+    final leaderboard = <({
+      bool isMe,
+      String name,
+      int level,
+      int streak,
+      int reclaimedMinutes,
+      String reclaimedHours,
+      DuoPartner? friend,
+    })>[
+      (
+        isMe: true,
+        name: '$myDisplayName (You)',
+        level: myProfile.level,
+        streak: myProfile.streakDays,
+        reclaimedMinutes: myReclaimedMinutes,
+        reclaimedHours: myReclaimedHours,
+        friend: null,
+      ),
+      for (final f in circle)
+        (
+          isMe: false,
+          name: f.name,
+          level: f.level,
+          streak: f.streakDays,
+          reclaimedMinutes: f.reclaimedMinutes,
+          reclaimedHours: f.formattedReclaimedHours,
+          friend: f,
+        ),
+    ]..sort((a, b) {
+        final minCmp = b.reclaimedMinutes.compareTo(a.reclaimedMinutes);
+        if (minCmp != 0) return minCmp;
+        return b.streak.compareTo(a.streak);
+      });
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -806,13 +926,16 @@ class _AccountabilityDuoCard extends StatelessWidget {
             children: [
               const Icon(Icons.group_rounded, color: Color(0xFFA78BFA)),
               const SizedBox(width: 8),
-              const Expanded(
+              Expanded(
                 child: Text(
-                  '2-Person Accountability Duo',
-                  style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                  'Close Circle (${circle.length}/${DuoService.maxCircleSize})',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 15,
+                  ),
                 ),
               ),
-              if (partner != null)
+              if (partner != null && circle.isEmpty)
                 IconButton(
                   icon: const Icon(Icons.close_rounded, size: 18),
                   tooltip: 'Leave Duo',
@@ -822,7 +945,7 @@ class _AccountabilityDuoCard extends StatelessWidget {
           ),
           const SizedBox(height: 4),
           const Text(
-            'Compare Streak, Level, Time Split & Top Activities — zero locations.',
+            'Weekly Reclaimed Hours & Streak leaderboard with up to 5 friends — zero locations.',
             style: TextStyle(fontSize: 12, color: Colors.white60),
           ),
           if (myConnectCode.isNotEmpty) ...[
@@ -867,6 +990,98 @@ class _AccountabilityDuoCard extends StatelessWidget {
                 ],
               ),
             ),
+          ],
+          if (circle.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            const Text(
+              'Weekly Squad Leaderboard',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: Colors.white70,
+              ),
+            ),
+            const SizedBox(height: 8),
+            ...List.generate(leaderboard.length, (i) {
+              final row = leaderboard[i];
+              return Container(
+                margin: const EdgeInsets.only(bottom: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                decoration: BoxDecoration(
+                  color: row.isMe
+                      ? const Color(0xFF22F3A8).withOpacity(0.08)
+                      : Colors.white.withOpacity(0.04),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: row.isMe
+                        ? const Color(0xFF22F3A8).withOpacity(0.3)
+                        : Colors.white12,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Text(
+                      '#${i + 1}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w900,
+                        fontSize: 13,
+                        color: i == 0
+                            ? const Color(0xFFFBBF24)
+                            : Colors.white54,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            row.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontSize: 13,
+                            ),
+                          ),
+                          Text(
+                            'Lv ${row.level} · 🔥 ${row.streak}d · ${row.reclaimedHours}h saved',
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: Colors.white60,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (!row.isMe && row.friend != null) ...[
+                      TextButton(
+                        onPressed: () => onNudgeFriend(row.friend!),
+                        style: TextButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 4,
+                          ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        ),
+                        child: const Text(
+                          '👋 Nudge',
+                          style: TextStyle(fontSize: 11),
+                        ),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.close_rounded, size: 16),
+                        tooltip: 'Remove from Circle',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(),
+                        onPressed: () => onRemoveCircleFriend(row.friend!),
+                      ),
+                    ],
+                  ],
+                ),
+              );
+            }),
           ],
           if (partner != null) ...[
             const SizedBox(height: 12),
@@ -992,7 +1207,9 @@ class _AccountabilityDuoCard extends StatelessWidget {
                 child: FilledButton.tonalIcon(
                   onPressed: onJoinPartner,
                   icon: const Icon(Icons.qr_code_rounded, size: 16),
-                  label: Text(partner == null ? 'Join Friend' : 'Update Friend'),
+                  label: Text(
+                    circle.isEmpty ? 'Join Friend' : 'Add Friend',
+                  ),
                 ),
               ),
             ],
