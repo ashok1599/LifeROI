@@ -54,8 +54,8 @@ jobs:
       - name: Build Release APK
         env:
           VERSION_NAME: 1.0.${{ github.run_number }}
-          BUILD_NUMBER: ${{ github.run_number }}
         run: |
+          BUILD_NUMBER=$((GITHUB_RUN_NUMBER + 1))
           flutter build apk --release \
             --build-name="$VERSION_NAME" \
             --build-number="$BUILD_NUMBER"
