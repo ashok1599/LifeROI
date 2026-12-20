@@ -1,5 +1,7 @@
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:timezone/data/latest_all.dart' as tz_data;
+import 'package:timezone/timezone.dart' as tz;
 import '../models/mood_rating.dart';
 import '../models/stay_point.dart';
 import 'database_service.dart';
@@ -24,6 +26,7 @@ class NotificationService {
   static const int _nudgeNotifyId = 9003;
   static const int _followerNotifyId = 9004;
   static const int _idleNudgeId = 9005;
+  static const int _quietHourNotifyId = 9006;
   static const String _lastNudgeAtPref = 'last_idle_nudge_at_v1';
   static const String _lastNudgeStayPref = 'last_idle_nudge_stay_v1';
   static const Duration _nudgeCooldown = Duration(hours: 4);
@@ -286,6 +289,59 @@ class NotificationService {
         iOS: DarwinNotificationDetails(),
       ),
     );
+  }
+
+  /// Schedules a daily local reminder at [hour]:[minute] for Slow-Hour Blasts.
+  Future<void> scheduleQuietHourReminder({
+    required int hour,
+    required int minute,
+  }) async {
+    try {
+      await initialize();
+      await requestPermissions();
+      tz_data.initializeTimeZones();
+      final now = tz.TZDateTime.now(tz.local);
+      var scheduled = tz.TZDateTime(
+        tz.local,
+        now.year,
+        now.month,
+        now.day,
+        hour,
+        minute,
+      );
+      if (scheduled.isBefore(now)) {
+        scheduled = scheduled.add(const Duration(days: 1));
+      }
+      const androidDetails = AndroidNotificationDetails(
+        'time_quiet_hour',
+        'Quiet-Hour Blast Reminders',
+        channelDescription: 'Daily reminder to send a slow-hour offer',
+        importance: Importance.defaultImportance,
+        priority: Priority.defaultPriority,
+      );
+      await _plugin.zonedSchedule(
+        _quietHourNotifyId,
+        'Quiet Hour Starting Soon ⚡',
+        'Open TimeLine → Win-Back to send a Slow-Hour Blast to regulars.',
+        scheduled,
+        const NotificationDetails(
+          android: androidDetails,
+          iOS: DarwinNotificationDetails(),
+        ),
+        androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+        uiLocalNotificationDateInterpretation:
+            UILocalNotificationDateInterpretation.absoluteTime,
+        matchDateTimeComponents: DateTimeComponents.time,
+      );
+    } catch (_) {
+      // Safe no-op in widget tests or unsupported platforms.
+    }
+  }
+
+  Future<void> cancelQuietHourReminder() async {
+    try {
+      await _plugin.cancel(_quietHourNotifyId);
+    } catch (_) {}
   }
 
   @pragma('vm:entry-point')

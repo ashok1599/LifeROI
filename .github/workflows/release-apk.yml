@@ -48,7 +48,10 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             mkdir -p ~/.android
-            printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore
+            if ! printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > ~/.android/debug.keystore 2>/dev/null; then
+              echo "::warning::ANDROID_KEYSTORE_BASE64 could not be decoded; falling back to runner debug keystore"
+              rm -f ~/.android/debug.keystore
+            fi
           fi
 
       - name: Build Release APK

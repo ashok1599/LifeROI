@@ -1,0 +1,11 @@
+{
+  "name": "time-whatsapp-webhook",
+  "description": "WhatsApp Cloud API webhook for automatic stamp check-ins in Cloud Firestore.",
+  "engines": {
+    "node": "20"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.5.0",
+    "firebase-functions": "^5.1.1"
+  }
+}
