@@ -556,6 +556,7 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
     final reviewCtrl = TextEditingController();
     var stamps = selectedTemplate.stampsRequired;
     var winBackDays = selectedTemplate.winBackDays;
+    var rolloverExtraStamps = true;
 
     await showDialog<void>(
       context: context,
@@ -654,6 +655,28 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                     if (v != null) setDialogState(() => winBackDays = v);
                   },
                 ),
+                const SizedBox(height: 8),
+                DropdownButtonFormField<bool>(
+                  value: rolloverExtraStamps,
+                  decoration: const InputDecoration(
+                    labelText: 'Extra Visits Before Redeem',
+                  ),
+                  items: const [
+                    DropdownMenuItem(
+                      value: true,
+                      child: Text('Rollover extra stamps (Recommended)'),
+                    ),
+                    DropdownMenuItem(
+                      value: false,
+                      child: Text('Cap at target until redeemed'),
+                    ),
+                  ],
+                  onChanged: (v) {
+                    if (v != null) {
+                      setDialogState(() => rolloverExtraStamps = v);
+                    }
+                  },
+                ),
               ],
             ),
           ),
@@ -677,6 +700,7 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                   winBackOffer: selectedTemplate.winBackOffer,
                   merchantWhatsApp: waCtrl.text,
                   googleReviewUrl: reviewCtrl.text,
+                  rolloverExtraStamps: rolloverExtraStamps,
                 );
                 widget.onSelectVenue(created.id);
               },
@@ -776,6 +800,39 @@ class _WinBackTabState extends State<_WinBackTab> {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('WhatsApp not available; copied message to clipboard'),
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _sendViaSms(
+    BuildContext context,
+    BusinessVenue venue,
+    CustomerLoyaltyCard card,
+  ) async {
+    final phone = card.customerPhone.replaceAll(RegExp(r'[^0-9+]'), '');
+    final offerText = card.hasActiveOffer
+        ? '${card.activeOfferLabel} (Code: ${card.activeRedeemCode})'
+        : '${card.stampsCount}/${venue.stampsRequired} stamps · ${venue.winBackOffer}';
+    final msg = 'Hi ${card.customerName}! ${venue.name}: $offerText';
+    final uri = Uri(scheme: 'sms', path: phone, queryParameters: {'body': msg});
+
+    var launched = false;
+    try {
+      launched = await _launcherChannel.invokeMethod<bool>(
+            'openUrl',
+            {'url': uri.toString()},
+          ) ??
+          false;
+    } catch (_) {}
+
+    if (!launched && context.mounted) {
+      await Clipboard.setData(ClipboardData(text: msg));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('SMS app unavailable; copied message to clipboard'),
           ),
         );
       }
@@ -1062,6 +1119,15 @@ class _WinBackTabState extends State<_WinBackTab> {
                           ),
                           onPressed: () =>
                               _sendViaWhatsApp(context, venue, c),
+                        ),
+                        IconButton(
+                          tooltip: 'Send via SMS',
+                          icon: const Icon(
+                            Icons.sms_outlined,
+                            color: Colors.white70,
+                            size: 19,
+                          ),
+                          onPressed: () => _sendViaSms(context, venue, c),
                         ),
                       ],
                     ),

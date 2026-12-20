@@ -173,6 +173,14 @@ exports.whatsappWebhook = onRequest(async (req, res) => {
       const cycleExpired = new Date() >= cycleExpiry;
 
       nextStamps = cycleExpired ? 1 : Number(existing.stampsCount || 0) + 1;
+      if (
+        !cycleExpired &&
+        venue.rolloverExtraStamps === false &&
+        existing.isStampReward &&
+        Number(existing.stampsCount || 0) >= stampsRequired
+      ) {
+        nextStamps = stampsRequired;
+      }
       totalVisits = Number(existing.totalVisits || 0) + 1;
       cycleStartedAt =
         cycleExpired || Number(existing.stampsCount || 0) === 0

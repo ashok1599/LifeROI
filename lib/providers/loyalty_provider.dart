@@ -152,6 +152,7 @@ class LoyaltyProvider extends ChangeNotifier {
     String winBackOffer = '20% off your next visit',
     String merchantWhatsApp = '',
     String googleReviewUrl = '',
+    bool rolloverExtraStamps = true,
   }) async {
     final venue = await LoyaltyEngineService.instance.createVenue(
       name: name,
@@ -163,6 +164,7 @@ class LoyaltyProvider extends ChangeNotifier {
       winBackOffer: winBackOffer,
       merchantWhatsApp: merchantWhatsApp,
       googleReviewUrl: googleReviewUrl,
+      rolloverExtraStamps: rolloverExtraStamps,
     );
     await loadAll();
     return venue;

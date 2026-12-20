@@ -10,6 +10,7 @@ class BusinessVenue {
   final String winBackOffer;
   final String merchantWhatsApp;
   final String googleReviewUrl;
+  final bool rolloverExtraStamps;
   final DateTime createdAt;
 
   const BusinessVenue({
@@ -24,6 +25,7 @@ class BusinessVenue {
     this.winBackOffer = '20% off your next visit',
     this.merchantWhatsApp = '',
     this.googleReviewUrl = '',
+    this.rolloverExtraStamps = true,
     required this.createdAt,
   });
 
@@ -37,6 +39,7 @@ class BusinessVenue {
     String? winBackOffer,
     String? merchantWhatsApp,
     String? googleReviewUrl,
+    bool? rolloverExtraStamps,
   }) {
     return BusinessVenue(
       id: id,
@@ -50,6 +53,7 @@ class BusinessVenue {
       winBackOffer: winBackOffer ?? this.winBackOffer,
       merchantWhatsApp: merchantWhatsApp ?? this.merchantWhatsApp,
       googleReviewUrl: googleReviewUrl ?? this.googleReviewUrl,
+      rolloverExtraStamps: rolloverExtraStamps ?? this.rolloverExtraStamps,
       createdAt: createdAt,
     );
   }
@@ -66,6 +70,7 @@ class BusinessVenue {
         'winBackOffer': winBackOffer,
         if (merchantWhatsApp.isNotEmpty) 'merchantWhatsApp': merchantWhatsApp,
         if (googleReviewUrl.isNotEmpty) 'googleReviewUrl': googleReviewUrl,
+        'rolloverExtraStamps': rolloverExtraStamps,
         'createdAt': createdAt.toIso8601String(),
       };
 
@@ -82,6 +87,7 @@ class BusinessVenue {
             (json['winBackOffer'] as String?) ?? '20% off your next visit',
         merchantWhatsApp: (json['merchantWhatsApp'] as String?) ?? '',
         googleReviewUrl: (json['googleReviewUrl'] as String?) ?? '',
+        rolloverExtraStamps: json['rolloverExtraStamps'] as bool? ?? true,
         createdAt:
             DateTime.tryParse((json['createdAt'] as String?) ?? '') ??
                 DateTime.now(),

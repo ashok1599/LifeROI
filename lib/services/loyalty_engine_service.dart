@@ -135,6 +135,7 @@ class LoyaltyEngineService {
     String winBackOffer = '20% off your next visit',
     String merchantWhatsApp = '',
     String googleReviewUrl = '',
+    bool rolloverExtraStamps = true,
   }) async {
     final cleanWa = merchantWhatsApp.replaceAll(RegExp(r'[^0-9]'), '');
     final normalizedWa = cleanWa.length == 10 ? '91$cleanWa' : cleanWa;
@@ -153,6 +154,7 @@ class LoyaltyEngineService {
           : winBackOffer.trim(),
       merchantWhatsApp: normalizedWa,
       googleReviewUrl: googleReviewUrl.trim(),
+      rolloverExtraStamps: rolloverExtraStamps,
       createdAt: DateTime.now(),
     );
     final current = await loadVenues();
@@ -355,7 +357,13 @@ class LoyaltyEngineService {
     } else {
       final existing = cards[idx];
       final expired = existing.isCycleExpired(ts);
-      final nextStamps = expired ? 1 : existing.stampsCount + 1;
+      var nextStamps = expired ? 1 : existing.stampsCount + 1;
+      if (!expired &&
+          !venue.rolloverExtraStamps &&
+          existing.isStampReward &&
+          existing.stampsCount >= venue.stampsRequired) {
+        nextStamps = venue.stampsRequired;
+      }
       final nextCycleStart =
           (expired || existing.stampsCount == 0) ? ts : existing.cycleStartedAt;
       final unlocked = nextStamps >= venue.stampsRequired;
@@ -411,9 +419,33 @@ class LoyaltyEngineService {
     }
 
     final existing = cards[idx];
+    final venues = await loadVenues();
+    final venue = venues.where((v) => v.id == venueId).firstOrNull;
+    final req = venue?.stampsRequired ?? 5;
+    final rollover = venue?.rolloverExtraStamps ?? true;
+
+    var nextStamps = existing.stampsCount;
+    var clearOffer = true;
+    String? nextCode;
+    String? nextOfferLabel;
+    var nextIsStampReward = false;
+
+    if (existing.isStampReward) {
+      nextStamps = rollover ? math.max(0, existing.stampsCount - req) : 0;
+      if (rollover && venue != null && nextStamps >= req) {
+        clearOffer = false;
+        nextCode = _randomCode('RWD', length: 4);
+        nextOfferLabel = venue.rewardTitle;
+        nextIsStampReward = true;
+      }
+    }
+
     final updated = existing.copyWith(
-      stampsCount: existing.isStampReward ? 0 : existing.stampsCount,
-      clearActiveOffer: true,
+      stampsCount: nextStamps,
+      clearActiveOffer: clearOffer,
+      activeRedeemCode: nextCode,
+      activeOfferLabel: nextOfferLabel,
+      isStampReward: nextIsStampReward,
       redeemedCount: existing.redeemedCount + 1,
     );
     final nextCards = List<CustomerLoyaltyCard>.from(cards)..[idx] = updated;

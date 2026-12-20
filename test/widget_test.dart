@@ -187,4 +187,53 @@ void main() {
     expect(after3Months.card!.totalVisits, 3);
     expect(after3Months.card!.cycleStartedAt, DateTime(2026, 4, 10, 10, 0));
   });
+
+  test('LoyaltyEngineService supports both rollover and cap extra-stamp modes',
+      () async {
+    final rolloverVenue = await LoyaltyEngineService.instance.createVenue(
+      name: 'Rollover Cafe',
+      category: 'Café',
+      stampsRequired: 2,
+      rewardTitle: 'Free Coffee',
+      rolloverExtraStamps: true,
+    );
+    for (var i = 0; i < 3; i++) {
+      await LoyaltyEngineService.instance.checkInByCode(
+        venueCode: rolloverVenue.code,
+        customerPhone: '9111111111',
+        customerName: 'Sam',
+      );
+    }
+    var cards = await LoyaltyEngineService.instance.loadCards();
+    final rollCard = cards.firstWhere((c) => c.venueId == rolloverVenue.id);
+    expect(rollCard.stampsCount, 3);
+    final resRoll = await LoyaltyEngineService.instance.redeemCode(
+      venueId: rolloverVenue.id,
+      redeemCode: rollCard.activeRedeemCode!,
+    );
+    expect(resRoll.card!.stampsCount, 1);
+
+    final capVenue = await LoyaltyEngineService.instance.createVenue(
+      name: 'Cap Cafe',
+      category: 'Café',
+      stampsRequired: 2,
+      rewardTitle: 'Free Tea',
+      rolloverExtraStamps: false,
+    );
+    for (var i = 0; i < 3; i++) {
+      await LoyaltyEngineService.instance.checkInByCode(
+        venueCode: capVenue.code,
+        customerPhone: '9222222222',
+        customerName: 'Tara',
+      );
+    }
+    cards = await LoyaltyEngineService.instance.loadCards();
+    final capCard = cards.firstWhere((c) => c.venueId == capVenue.id);
+    expect(capCard.stampsCount, 2);
+    final resCap = await LoyaltyEngineService.instance.redeemCode(
+      venueId: capVenue.id,
+      redeemCode: capCard.activeRedeemCode!,
+    );
+    expect(resCap.card!.stampsCount, 0);
+  });
 }
