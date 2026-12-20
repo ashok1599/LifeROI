@@ -62,7 +62,7 @@ class AuthService {
   }
 
   Future<bool> authenticateWithBiometrics({
-    String reason = 'Unlock LifeROI with your fingerprint or face',
+    String reason = 'Unlock TimeLine with your fingerprint or face',
   }) async {
     try {
       return await _localAuth.authenticate(

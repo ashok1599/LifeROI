@@ -101,7 +101,7 @@ class WeeklyDigest {
       );
     }
     buf.writeln('');
-    buf.writeln('Tracked privately on-device with LifeROI.');
+    buf.writeln('Tracked privately on-device with TimeLine.');
     return buf.toString();
   }
 

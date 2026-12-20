@@ -103,7 +103,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     ),
                     const SizedBox(height: 20),
                     const Text(
-                      'Create Your LifeROI',
+                      'Create Your TimeLine',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 28,

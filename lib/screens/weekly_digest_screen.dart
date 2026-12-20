@@ -512,7 +512,7 @@ class _WeeklyDigestScreenState extends State<WeeklyDigestScreen> {
               );
               Navigator.pop(ctx);
               await Share.share(
-                'Join my LifeROI Accountability Duo! Paste this code in Mirror → Duo:\n$code',
+                'Join my TimeLine Close Circle! Paste this code in Mirror → Close Circle:\n$code',
               );
             },
             child: const Text('Share Code'),

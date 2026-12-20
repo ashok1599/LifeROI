@@ -31,7 +31,7 @@ class LifeRoiApp extends StatelessWidget {
     return ChangeNotifierProvider(
       create: (_) => LifeRoiProvider()..loadLast30Days(),
       child: MaterialApp(
-        title: 'LifeROI',
+        title: 'TimeLine',
         debugShowCheckedModeBanner: false,
         theme: ThemeData(
           useMaterial3: true,
@@ -160,7 +160,7 @@ class _HomeShellState extends State<_HomeShell> {
                 ),
                 const SizedBox(width: 12),
                 const Text(
-                  'Welcome to LifeROI',
+                  'Welcome to TimeLine',
                   style: TextStyle(fontSize: 20, fontWeight: FontWeight.w800),
                 ),
               ],

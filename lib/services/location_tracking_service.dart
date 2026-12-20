@@ -62,7 +62,7 @@ class LocationTrackingService {
         autoStart: false,
         isForegroundMode: true,
         notificationChannelId: 'liferoi_tracking',
-        initialNotificationTitle: 'LifeROI Active',
+        initialNotificationTitle: 'TimeLine Active',
         initialNotificationContent:
             'Passively auditing stay points & transit on-device.',
         foregroundServiceTypes: [AndroidForegroundType.location],

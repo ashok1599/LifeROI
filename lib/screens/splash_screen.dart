@@ -127,7 +127,7 @@ class _SplashScreenState extends State<SplashScreen>
                   ),
                   const SizedBox(height: 20),
                   const Text(
-                    'LifeROI',
+                    'TimeLine',
                     style: TextStyle(
                       fontSize: 30,
                       fontWeight: FontWeight.w800,

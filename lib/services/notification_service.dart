@@ -185,7 +185,7 @@ class NotificationService {
 
     await _plugin.periodicallyShow(
       _dailyReminderId,
-      'Daily LifeROI Check-In',
+      'Daily TimeLine Check-In',
       'Review today\'s stays and pick 1 off-screen swap to keep your streak alive.',
       RepeatInterval.daily,
       const NotificationDetails(android: androidDetails, iOS: iosDetails),

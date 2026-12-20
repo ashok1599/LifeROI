@@ -208,7 +208,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 subtitle: Text(
                   _usageSummary.hasPermission
                       ? 'Enabled · ${_usageSummary.formattedHours}h social/video in last 24h'
-                      : 'Disabled · Tap Allow and enable LifeROI',
+                      : 'Disabled · Tap Allow and enable TimeLine',
                 ),
                 trailing: _PermissionStatusButton(
                   granted: _usageSummary.hasPermission,
@@ -789,7 +789,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           messenger.showSnackBar(
                             const SnackBar(
                               content: Text(
-                                'Could not launch installer. Allow "Install unknown apps" for LifeROI.',
+                                'Could not launch installer. Allow "Install unknown apps" for TimeLine.',
                               ),
                             ),
                           );
