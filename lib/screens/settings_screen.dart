@@ -36,10 +36,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _firestoreOk = false;
   String _nickname = '';
   IfThenRule _ifThenRule = IfThenRule.defaultRule;
+  SocialUsageSummary _usageSummary =
+      const SocialUsageSummary(hasPermission: false);
+  bool _calendarAllowed = false;
+  bool _batteryAllowed = false;
+  bool _notificationsAllowed = false;
+  late final AppLifecycleListener _lifecycleListener;
 
   @override
   void initState() {
     super.initState();
+    _lifecycleListener = AppLifecycleListener(onResume: _refreshPermissions);
     _loadKey();
     _loadGateway();
     _loadFirestore();
@@ -47,6 +54,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _loadDailyReminders();
     _loadIfThenRule();
     _loadNickname();
+    _refreshPermissions();
+  }
+
+  Future<void> _refreshPermissions() async {
+    try {
+      final usage = await UsageStatsService.instance.getSocialUsageSummary();
+      final cal = await CalendarService.instance.hasPermission();
+      var bat = false;
+      var notif = false;
+      try {
+        bat = await Permission.ignoreBatteryOptimizations.isGranted;
+        notif = await Permission.notification.isGranted;
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _usageSummary = usage;
+          _calendarAllowed = cal;
+          _batteryAllowed = bat;
+          _notificationsAllowed = notif;
+        });
+      }
+    } catch (_) {}
   }
 
   Future<void> _loadNickname() async {
@@ -103,6 +132,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
+    _lifecycleListener.dispose();
     _apiKeyController.dispose();
     _gatewayUrlController.dispose();
     super.dispose();
@@ -174,21 +204,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ListTile(
                 leading: const Icon(Icons.phone_android_rounded),
                 title: const Text('Screen-Time Insights'),
-                subtitle: const Text('See daily social & video app time'),
-                trailing: OutlinedButton(
-                  onPressed: () => UsageStatsService.instance.openUsageSettings(),
-                  child: const Text('Allow'),
+                subtitle: Text(
+                  _usageSummary.hasPermission
+                      ? 'Enabled · ${_usageSummary.formattedHours}h social/video in last 24h'
+                      : 'Disabled · Tap Allow and enable LifeROI',
+                ),
+                trailing: _PermissionStatusButton(
+                  granted: _usageSummary.hasPermission,
+                  onPressed: () =>
+                      UsageStatsService.instance.openUsageSettings(),
                 ),
               ),
               const Divider(height: 1, color: Colors.white10),
               ListTile(
                 leading: const Icon(Icons.calendar_month_rounded),
                 title: const Text('Calendar'),
-                subtitle: const Text('Label meetings & find open free time'),
-                trailing: OutlinedButton(
+                subtitle: Text(
+                  _calendarAllowed
+                      ? 'Enabled · Label meetings & find free time'
+                      : 'Disabled · Label meetings & find open free time',
+                ),
+                trailing: _PermissionStatusButton(
+                  granted: _calendarAllowed,
                   onPressed: () async {
                     final granted =
                         await CalendarService.instance.requestPermission();
+                    await _refreshPermissions();
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -201,19 +242,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       );
                     }
                   },
-                  child: const Text('Allow'),
                 ),
               ),
               const Divider(height: 1, color: Colors.white10),
               ListTile(
                 leading: const Icon(Icons.battery_saver_rounded),
                 title: const Text('Keep Running in Background'),
-                subtitle: const Text('Prevent battery saver from pausing tracking'),
-                trailing: OutlinedButton(
+                subtitle: Text(
+                  _batteryAllowed
+                      ? 'Enabled · Unrestricted background tracking'
+                      : 'Disabled · Prevent battery saver from pausing tracking',
+                ),
+                trailing: _PermissionStatusButton(
+                  granted: _batteryAllowed,
                   onPressed: () async {
                     final status = await Permission
                         .ignoreBatteryOptimizations
                         .request();
+                    await _refreshPermissions();
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         SnackBar(
@@ -226,26 +272,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       );
                     }
                   },
-                  child: const Text('Allow'),
                 ),
               ),
               const Divider(height: 1, color: Colors.white10),
               ListTile(
                 leading: const Icon(Icons.notifications_active_rounded),
                 title: const Text('Notifications'),
-                subtitle: const Text('Quick mood check-ins & nudges'),
-                trailing: OutlinedButton(
+                subtitle: Text(
+                  _notificationsAllowed
+                      ? 'Enabled · Mood check-ins & nudges active'
+                      : 'Disabled · Quick mood check-ins & nudges',
+                ),
+                trailing: _PermissionStatusButton(
+                  granted: _notificationsAllowed,
                   onPressed: () async {
                     await NotificationService.instance.requestPermissions();
+                    await _refreshPermissions();
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                          content: Text('Notifications enabled'),
+                          content: Text('Notifications updated'),
                         ),
                       );
                     }
                   },
-                  child: const Text('Allow'),
                 ),
               ),
             ],
@@ -787,6 +837,60 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _PermissionStatusButton extends StatelessWidget {
+  final bool granted;
+  final VoidCallback onPressed;
+
+  const _PermissionStatusButton({
+    required this.granted,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (granted) {
+      return InkWell(
+        onTap: onPressed,
+        borderRadius: BorderRadius.circular(18),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+          decoration: BoxDecoration(
+            color: const Color(0xFF22F3A8).withOpacity(0.14),
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(
+              color: const Color(0xFF22F3A8).withOpacity(0.45),
+            ),
+          ),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.check_circle_rounded,
+                size: 14,
+                color: Color(0xFF22F3A8),
+              ),
+              SizedBox(width: 4),
+              Text(
+                'Enabled',
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF22F3A8),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return OutlinedButton(
+      onPressed: onPressed,
+      child: const Text('Allow'),
     );
   }
 }
