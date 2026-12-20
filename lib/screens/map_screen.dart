@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:intl/intl.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 import '../models/life_bucket.dart';
 import '../models/stay_point.dart';
 import '../providers/life_roi_provider.dart';
+import '../services/location_tracking_service.dart';
 
 /// Optional OpenStreetMap visual timeline map (zero Google Maps API billing).
 class MapScreen extends StatefulWidget {
@@ -19,6 +21,40 @@ class _MapScreenState extends State<MapScreen> {
   final MapController _mapController = MapController();
   LifeBucket? _selectedBucket;
   StayPoint? _selectedStay;
+  LatLng? _currentLatLng;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadCurrentLocation();
+  }
+
+  Future<void> _loadCurrentLocation() async {
+    try {
+      final hasPerm =
+          await LocationTrackingService.instance.hasLocationPermission();
+      if (!hasPerm) return;
+      final cached = await Geolocator.getLastKnownPosition();
+      if (cached != null && mounted) {
+        final pos = LatLng(cached.latitude, cached.longitude);
+        setState(() => _currentLatLng = pos);
+        _mapController.move(pos, 14.0);
+      }
+      final fresh = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.medium,
+        timeLimit: const Duration(seconds: 10),
+      );
+      if (mounted) {
+        final pos = LatLng(fresh.latitude, fresh.longitude);
+        setState(() => _currentLatLng = pos);
+        if (_selectedStay == null) {
+          _mapController.move(pos, 14.0);
+        }
+      }
+    } catch (_) {
+      // Map still renders cleanly even if GPS is unavailable.
+    }
+  }
 
   @override
   void dispose() {
@@ -31,46 +67,21 @@ class _MapScreenState extends State<MapScreen> {
     return Consumer<LifeRoiProvider>(
       builder: (context, provider, _) {
         final allStays = provider.stays;
-        if (allStays.isEmpty) {
-          return Center(
-            child: Padding(
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.map_outlined,
-                    size: 52,
-                    color: Colors.white38,
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Places Map',
-                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Your visited stops and transit paths will appear here once stay points are logged.',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(color: Colors.white60),
-                  ),
-                  const SizedBox(height: 16),
-                  FilledButton.tonal(
-                    onPressed: provider.loadDemoData,
-                    child: const Text('Load 7-Day Demo Data'),
-                  ),
-                ],
-              ),
-            ),
-          );
-        }
-
         final stays = _selectedBucket == null
             ? allStays
             : allStays.where((s) => s.bucket == _selectedBucket).toList();
-        final focusStay = _selectedStay ??
-            (stays.isNotEmpty ? stays.first : allStays.first);
-        final center = LatLng(focusStay.latitude, focusStay.longitude);
+
+        final LatLng center;
+        if (_selectedStay != null) {
+          center = LatLng(_selectedStay!.latitude, _selectedStay!.longitude);
+        } else if (stays.isNotEmpty) {
+          center = LatLng(stays.first.latitude, stays.first.longitude);
+        } else if (_currentLatLng != null) {
+          center = _currentLatLng!;
+        } else {
+          center = const LatLng(12.9716, 77.5946);
+        }
+
         final points =
             stays.map((s) => LatLng(s.latitude, s.longitude)).toList();
 
@@ -103,49 +114,108 @@ class _MapScreenState extends State<MapScreen> {
                     ],
                   ),
                 MarkerLayer(
-                  markers: stays.map((stay) {
-                    final isSelected = _selectedStay?.id == stay.id;
-                    return Marker(
-                      point: LatLng(stay.latitude, stay.longitude),
-                      width: isSelected ? 46 : 38,
-                      height: isSelected ? 46 : 38,
-                      child: GestureDetector(
-                        onTap: () {
-                          setState(() => _selectedStay = stay);
-                          _mapController.move(
-                            LatLng(stay.latitude, stay.longitude),
-                            14.5,
-                          );
-                        },
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
+                  markers: [
+                    if (_currentLatLng != null)
+                      Marker(
+                        point: _currentLatLng!,
+                        width: 24,
+                        height: 24,
+                        child: Container(
                           decoration: BoxDecoration(
-                            color: stay.bucket.color,
+                            color: const Color(0xFF22F3A8),
                             shape: BoxShape.circle,
-                            border: Border.all(
-                              color: isSelected ? Colors.amber : Colors.white,
-                              width: isSelected ? 3 : 2,
-                            ),
-                            boxShadow: const [
+                            border: Border.all(color: Colors.white, width: 3),
+                            boxShadow: [
                               BoxShadow(
-                                color: Colors.black45,
-                                blurRadius: 6,
+                                color:
+                                    const Color(0xFF22F3A8).withOpacity(0.6),
+                                blurRadius: 10,
+                                spreadRadius: 2,
                               ),
                             ],
                           ),
-                          child: Icon(
-                            stay.bucket.icon,
-                            color: Colors.white,
-                            size: isSelected ? 22 : 18,
-                          ),
                         ),
                       ),
-                    );
-                  }).toList(),
+                    ...stays.map((stay) {
+                      final isSelected = _selectedStay?.id == stay.id;
+                      return Marker(
+                        point: LatLng(stay.latitude, stay.longitude),
+                        width: isSelected ? 46 : 38,
+                        height: isSelected ? 46 : 38,
+                        child: GestureDetector(
+                          onTap: () {
+                            setState(() => _selectedStay = stay);
+                            _mapController.move(
+                              LatLng(stay.latitude, stay.longitude),
+                              14.5,
+                            );
+                          },
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 150),
+                            decoration: BoxDecoration(
+                              color: stay.bucket.color,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: isSelected ? Colors.amber : Colors.white,
+                                width: isSelected ? 3 : 2,
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Colors.black45,
+                                  blurRadius: 6,
+                                ),
+                              ],
+                            ),
+                            child: Icon(
+                              stay.bucket.icon,
+                              color: Colors.white,
+                              size: isSelected ? 22 : 18,
+                            ),
+                          ),
+                        ),
+                      );
+                    }),
+                  ],
                 ),
               ],
             ),
-            Positioned(
+            if (allStays.isEmpty)
+              Positioned(
+                top: 12,
+                left: 12,
+                right: 12,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF121622).withOpacity(0.92),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(
+                      color: const Color(0xFF22F3A8).withOpacity(0.35),
+                    ),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(
+                        Icons.my_location_rounded,
+                        size: 16,
+                        color: Color(0xFF22F3A8),
+                      ),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Live map ready · First stay logs after 10m at a spot',
+                          style: TextStyle(fontSize: 12, color: Colors.white70),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              Positioned(
               top: 12,
               left: 12,
               right: 12,

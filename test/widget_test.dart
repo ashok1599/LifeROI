@@ -209,6 +209,16 @@ void main() {
     expect(codeA.length, 10);
     expect(codeA, equals(DuoService.shortCodeForUid('firebase-uid-user-a')));
     expect(codeA, isNot(equals(codeB)));
+
+    // Extracting code from full share text should work for both formats.
+    expect(
+      DuoService.extractCode('Join my LifeROI Duo:\n$code'),
+      equals(code),
+    );
+    expect(
+      DuoService.extractCode('My code is roi-ab12cd!'),
+      equals('ROI-AB12CD'),
+    );
   });
 
   test('CalendarService.computeFreeGaps finds open 30m+ windows', () {

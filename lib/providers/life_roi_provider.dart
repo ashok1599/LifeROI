@@ -344,13 +344,20 @@ class LifeRoiProvider extends ChangeNotifier {
     await loadLast30Days();
   }
 
-  Future<bool> joinDuoByCode(String code) async {
-    final parsed = await DuoService.instance.connectByCode(code);
-    if (parsed == null) return false;
-    await DuoService.instance.savePartner(parsed);
-    _duoPartner = parsed;
+  Future<({bool ok, String? error})> joinDuoWithResult(String code) async {
+    final res = await DuoService.instance.connectByCodeWithReason(code);
+    if (res.partner == null) {
+      return (ok: false, error: res.error);
+    }
+    await DuoService.instance.savePartner(res.partner!);
+    _duoPartner = res.partner;
     notifyListeners();
-    return true;
+    return (ok: true, error: null);
+  }
+
+  Future<bool> joinDuoByCode(String code) async {
+    final res = await joinDuoWithResult(code);
+    return res.ok;
   }
 
   Future<void> clearDuo() async {

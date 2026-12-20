@@ -204,20 +204,61 @@ class DuoService {
     return '$_prefix$encoded';
   }
 
-  Future<DuoPartner?> connectByCode(String raw) async {
+  /// Extracts `LIFEROI-...` or `ROI-XXXXXX` even if pasted inside a full share message.
+  static String extractCode(String raw) {
     final trimmed = raw.trim();
-    if (trimmed.toUpperCase().startsWith(_shortPrefix)) {
-      final code = trimmed.toUpperCase();
+    final longMatch = RegExp(r'LIFEROI-[A-Za-z0-9_=-]+').firstMatch(trimmed);
+    if (longMatch != null) return longMatch.group(0)!;
+    final shortMatch =
+        RegExp(r'ROI-[A-Za-z0-9]{4,10}', caseSensitive: false)
+            .firstMatch(trimmed);
+    if (shortMatch != null) return shortMatch.group(0)!.toUpperCase();
+    return trimmed;
+  }
+
+  Future<({DuoPartner? partner, String? error})> connectByCodeWithReason(
+    String raw,
+  ) async {
+    final extracted = extractCode(raw);
+    if (extracted.toUpperCase().startsWith(_shortPrefix)) {
+      final code = extracted.toUpperCase();
       final remote =
           await FirestoreSyncService.instance.lookupDuoProfileByCode(code);
-      if (remote == null) return null;
-      return DuoPartner.fromJson({...remote, 'c': code});
+      if (remote == null) {
+        final err = FirestoreSyncService.instance.lastError ?? '';
+        if (err.contains('permission-denied')) {
+          return (
+            partner: null,
+            error:
+                'Firestore denied access to duo_profiles. Use "Share My Code" (LIFEROI-...) or allow duo_profiles in Firestore rules.',
+          );
+        }
+        return (
+          partner: null,
+          error:
+              'Could not find $code online. Ask your friend to open Mirror once while online, or tap "Share My Code" for an offline LIFEROI-... code.',
+        );
+      }
+      return (partner: DuoPartner.fromJson({...remote, 'c': code}), error: null);
     }
-    return parseInviteCode(trimmed);
+
+    final parsed = parseInviteCode(extracted);
+    if (parsed == null) {
+      return (
+        partner: null,
+        error: 'Invalid code format. Paste a ROI-XXXXXX or LIFEROI-... code.',
+      );
+    }
+    return (partner: parsed, error: null);
+  }
+
+  Future<DuoPartner?> connectByCode(String raw) async {
+    final res = await connectByCodeWithReason(raw);
+    return res.partner;
   }
 
   DuoPartner? parseInviteCode(String raw) {
-    final trimmed = raw.trim();
+    final trimmed = extractCode(raw);
     if (!trimmed.startsWith(_prefix)) return null;
     try {
       final b64 = trimmed.substring(_prefix.length);

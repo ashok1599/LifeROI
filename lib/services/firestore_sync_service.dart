@@ -289,8 +289,10 @@ class FirestoreSyncService {
           .doc(code.trim().toUpperCase())
           .get()
           .timeout(const Duration(seconds: 6));
+      _lastError = null;
       return doc.data();
-    } catch (_) {
+    } catch (e) {
+      _lastError = e.toString();
       return null;
     }
   }

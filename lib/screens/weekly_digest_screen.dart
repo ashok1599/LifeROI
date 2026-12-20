@@ -442,16 +442,17 @@ class _WeeklyDigestScreenState extends State<WeeklyDigestScreen> {
           ),
           FilledButton(
             onPressed: () async {
-              final ok = await provider.joinDuoByCode(codeCtrl.text);
+              final res = await provider.joinDuoWithResult(codeCtrl.text);
               if (!ctx.mounted) return;
               Navigator.pop(ctx);
               ScaffoldMessenger.of(context).showSnackBar(
                 SnackBar(
                   content: Text(
-                    ok
+                    res.ok
                         ? 'Accountability Duo linked!'
-                        : 'Invalid Duo code — check and try again',
+                        : (res.error ?? 'Could not link Duo code'),
                   ),
+                  duration: const Duration(seconds: 5),
                 ),
               );
             },

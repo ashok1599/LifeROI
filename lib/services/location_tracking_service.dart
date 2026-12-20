@@ -35,14 +35,14 @@ class LocationTrackingService {
     }
   }
 
-  /// 1-tap setup: requests location, notification, and calendar permissions
-  /// together and starts passive background tracking.
+  /// 1-tap setup: starts tracking immediately once location is granted,
+  /// then requests notification and calendar permissions without blocking.
   Future<bool> enableAutoPilot() async {
     final locOk = await requestLocationPermissions();
     if (!locOk) return false;
-    await NotificationService.instance.requestPermissions();
-    await CalendarService.instance.requestPermission();
     await startTracking();
+    unawaited(NotificationService.instance.requestPermissions());
+    unawaited(CalendarService.instance.requestPermission());
     return true;
   }
 
@@ -134,10 +134,15 @@ class LocationTrackingService {
       );
     }
 
-    // Grab an immediate initial fix on service start.
+    // Grab an instant cached fix first, then refine with a fresh fix.
     try {
+      final cached = await Geolocator.getLastKnownPosition();
+      if (cached != null) {
+        await recordPosition(cached);
+      }
       final initial = await Geolocator.getCurrentPosition(
         desiredAccuracy: LocationAccuracy.medium,
+        timeLimit: const Duration(seconds: 10),
       );
       await recordPosition(initial);
     } catch (_) {
