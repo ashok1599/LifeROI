@@ -105,7 +105,7 @@ void main() {
     await tester.pumpWidget(const LoopPerksApp());
     await tester.pumpAndSettle();
 
-    expect(find.text('TimeLine · Overview'), findsOneWidget);
+    expect(find.text('TimeLine · Counter'), findsOneWidget);
     await tester.tap(find.text('Load Demo Café'));
     await tester.pumpAndSettle();
 

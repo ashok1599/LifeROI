@@ -1,17 +1,16 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:qr_flutter/qr_flutter.dart';
 import '../models/loyalty_models.dart';
 import '../providers/loyalty_provider.dart';
 import '../services/loyalty_engine_service.dart';
 
-/// time — Merchant Counter Loyalty & WhatsApp Win-Back App:
-/// 1. Overview (Venue + Live 60s Counter QR + ROI Stats + Counter Reward Redemption)
-/// 2. Win-Back (Customer List + +1 Stamp + Add Guest + Personal WhatsApp + Slow-Hour Blast)
-/// 3. Settings (Central Bot WhatsApp Number, Staff Join Venue, Demo Café, Clear Data)
+/// TimeLine — Simplified, Commercially Viable Merchant Loyalty App:
+/// 1. Counter Tab: Show Counter QR, Redeem Code, ROI Proof (Recovered vs ₹999/mo)
+/// 2. Customers Tab: Inactive regulars alert + 1-tap WhatsApp / SMS / +1 Stamp
+/// 3. Gear Icon (Settings): Bot WhatsApp, Owner PIN, Join as Staff, Demo Café, Clear Data
 class LoyaltyHubScreen extends StatefulWidget {
   const LoyaltyHubScreen({super.key});
 
@@ -23,12 +22,6 @@ class _LoyaltyHubScreenState extends State<LoyaltyHubScreen> {
   int _tabIndex = 0;
   String? _selectedVenueId;
 
-  static const _titles = [
-    'Overview',
-    'Win-Back',
-    'Settings',
-  ];
-
   @override
   Widget build(BuildContext context) {
     return Consumer<LoyaltyProvider>(
@@ -38,24 +31,6 @@ class _LoyaltyHubScreenState extends State<LoyaltyHubScreen> {
             body: Center(child: CircularProgressIndicator()),
           );
         }
-
-        final screens = [
-          _MerchantOverviewTab(
-            provider: provider,
-            selectedVenueId: _selectedVenueId,
-            onSelectVenue: (id) => setState(() => _selectedVenueId = id),
-            onOpenWinBack: () => setState(() => _tabIndex = 1),
-          ),
-          _WinBackTab(
-            provider: provider,
-            selectedVenueId: _selectedVenueId,
-          ),
-          provider.isCashierLocked
-              ? _PinLockedTab(
-                  onUnlock: () => _showUnlockPinDialog(context, provider),
-                )
-              : _SettingsTab(provider: provider),
-        ];
 
         return Scaffold(
           appBar: AppBar(
@@ -74,7 +49,7 @@ class _LoyaltyHubScreenState extends State<LoyaltyHubScreen> {
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
-                    'TimeLine · ${_titles[_tabIndex]}',
+                    _tabIndex == 0 ? 'TimeLine · Counter' : 'TimeLine · Customers',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(
@@ -110,40 +85,49 @@ class _LoyaltyHubScreenState extends State<LoyaltyHubScreen> {
                   },
                 ),
               IconButton(
-                tooltip: 'Sync Counters',
-                icon: const Icon(Icons.sync_rounded, size: 20),
-                onPressed: () async {
-                  await provider.syncCloudCounters();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Synced with Cloud Firestore'),
-                      ),
-                    );
+                tooltip: 'Settings',
+                icon: const Icon(Icons.settings_outlined, size: 20),
+                onPressed: () {
+                  if (provider.isCashierLocked) {
+                    _showUnlockPinDialog(context, provider);
+                    return;
                   }
+                  Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                      builder: (_) => _SettingsScreen(provider: provider),
+                    ),
+                  );
                 },
               ),
             ],
           ),
           body: IndexedStack(
             index: _tabIndex,
-            children: screens,
+            children: [
+              _CounterTab(
+                provider: provider,
+                selectedVenueId: _selectedVenueId,
+                onSelectVenue: (id) => setState(() => _selectedVenueId = id),
+                onOpenCustomers: () => setState(() => _tabIndex = 1),
+              ),
+              _CustomersTab(
+                provider: provider,
+                selectedVenueId: _selectedVenueId,
+              ),
+            ],
           ),
           bottomNavigationBar: NavigationBar(
             selectedIndex: _tabIndex,
             onDestinationSelected: (i) => setState(() => _tabIndex = i),
             destinations: const [
               NavigationDestination(
-                icon: Icon(Icons.dashboard_rounded),
-                label: 'Overview',
+                icon: Icon(Icons.qr_code_2_rounded),
+                label: 'Counter',
               ),
               NavigationDestination(
-                icon: Icon(Icons.auto_mode_rounded),
-                label: 'Win-Back',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.settings_rounded),
-                label: 'Settings',
+                icon: Icon(Icons.people_alt_outlined),
+                label: 'Customers',
               ),
             ],
           ),
@@ -153,24 +137,24 @@ class _LoyaltyHubScreenState extends State<LoyaltyHubScreen> {
   }
 }
 
-class _MerchantOverviewTab extends StatefulWidget {
+class _CounterTab extends StatefulWidget {
   final LoyaltyProvider provider;
   final String? selectedVenueId;
   final ValueChanged<String> onSelectVenue;
-  final VoidCallback onOpenWinBack;
+  final VoidCallback onOpenCustomers;
 
-  const _MerchantOverviewTab({
+  const _CounterTab({
     required this.provider,
     required this.selectedVenueId,
     required this.onSelectVenue,
-    required this.onOpenWinBack,
+    required this.onOpenCustomers,
   });
 
   @override
-  State<_MerchantOverviewTab> createState() => _MerchantOverviewTabState();
+  State<_CounterTab> createState() => _CounterTabState();
 }
 
-class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
+class _CounterTabState extends State<_CounterTab> {
   final _redeemCtrl = TextEditingController();
 
   @override
@@ -187,29 +171,13 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
         : (venues.where((v) => v.id == widget.selectedVenueId).firstOrNull ??
             venues.first);
 
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Row(
-          children: [
-            const Expanded(
-              child: Text(
-                'Your Business',
-                style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-              ),
-            ),
-            FilledButton.tonalIcon(
-              onPressed: () => _showCreateVenueDialog(context),
-              icon: const Icon(Icons.add_business_rounded, size: 18),
-              label: const Text('New Venue'),
-            ),
-          ],
-        ),
-        const SizedBox(height: 10),
-        if (activeVenue == null)
+    if (activeVenue == null) {
+      return ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
           Card(
             child: Padding(
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -219,17 +187,17 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                         borderRadius: BorderRadius.circular(12),
                         child: Image.asset(
                           'assets/images/liferoi_logo.png',
-                          width: 40,
-                          height: 40,
+                          width: 42,
+                          height: 42,
                           fit: BoxFit.cover,
                         ),
                       ),
                       const SizedBox(width: 12),
                       const Expanded(
                         child: Text(
-                          'Turn 1-time visitors into regulars.',
+                          'Bring regulars back on WhatsApp.',
                           style: TextStyle(
-                            fontSize: 16,
+                            fontSize: 17,
                             fontWeight: FontWeight.w800,
                           ),
                         ),
@@ -238,25 +206,28 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                   ),
                   const SizedBox(height: 10),
                   const Text(
-                    'Set up your café, gym, or salon to show a live WhatsApp check-in QR at the counter and win back inactive guests.',
+                    '14-Day Free Pilot · Customers scan your Counter QR to collect stamps on WhatsApp and get automatic comeback offers.',
                     style: TextStyle(fontSize: 13, color: Colors.white70),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: () => _showCreateVenueDialog(context),
+                      icon: const Icon(Icons.add_business_rounded),
+                      label: const Text('Set Up My Shop (30 sec)'),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 8,
-                    runSpacing: 8,
                     children: [
-                      FilledButton.icon(
-                        onPressed: () => _showCreateVenueDialog(context),
-                        icon: const Icon(Icons.add_rounded, size: 18),
-                        label: const Text('Create My Venue'),
-                      ),
                       OutlinedButton.icon(
                         onPressed: () => _showJoinVenueDialog(context),
                         icon: const Icon(Icons.group_add_rounded, size: 18),
                         label: const Text('Join as Staff'),
                       ),
-                      FilledButton.tonalIcon(
+                      TextButton.icon(
                         onPressed: widget.provider.loadDemoData,
                         icon: const Icon(Icons.auto_awesome_rounded, size: 18),
                         label: const Text('Load Demo Café'),
@@ -266,282 +237,214 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                 ],
               ),
             ),
-          )
-        else ...[
-          if (venues.length > 1)
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: venues.map((v) {
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 8, bottom: 10),
-                    child: ChoiceChip(
-                      label: Text(v.name),
-                      selected: v.id == activeVenue.id,
-                      onSelected: (_) => widget.onSelectVenue(v.id),
-                    ),
-                  );
-                }).toList(),
-              ),
-            ),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const CircleAvatar(
-                        backgroundColor: Color(0xFF22F3A8),
-                        child: Icon(Icons.qr_code_2_rounded, color: Colors.black),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              '${activeVenue.name} · ${activeVenue.category}',
-                              style: const TextStyle(
-                                fontWeight: FontWeight.w800,
-                                fontSize: 15,
-                              ),
-                            ),
-                            Text(
-                              '${activeVenue.code} · ${activeVenue.stampsRequired} visits → ${activeVenue.rewardTitle}',
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: Colors.white60,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.copy_rounded, size: 18),
-                        tooltip: 'Copy Venue Code',
-                        onPressed: () {
-                          Clipboard.setData(
-                            ClipboardData(text: activeVenue.code),
-                          );
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text('Copied ${activeVenue.code}')),
-                          );
-                        },
-                      ),
-                    ],
+          ),
+        ],
+      );
+    }
+
+    final stats = widget.provider.analyticsForVenue(activeVenue);
+    final locked = widget.provider.isCashierLocked;
+
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        if (venues.length > 1)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: venues.map((v) {
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8, bottom: 10),
+                  child: ChoiceChip(
+                    label: Text(v.name),
+                    selected: v.id == activeVenue.id,
+                    onSelected: (_) => widget.onSelectVenue(v.id),
                   ),
-                  const SizedBox(height: 12),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton.icon(
-                      onPressed: () => showDialog<void>(
-                        context: context,
-                        builder: (_) => _CounterQrDialog(
-                          venue: activeVenue,
-                          botWhatsAppNumber:
-                              widget.provider.botWhatsAppNumber,
-                        ),
-                      ),
-                      icon: const Icon(Icons.qr_code_2_rounded),
-                      label: const Text('Show Counter QR for Customer'),
-                    ),
-                  ),
-                ],
-              ),
+                );
+              }).toList(),
             ),
           ),
-          const SizedBox(height: 12),
-          _buildAnalyticsRow(activeVenue),
-          if (!widget.provider.isCashierLocked) ...[
-            const SizedBox(height: 10),
-            SizedBox(
-              width: double.infinity,
-              child: OutlinedButton.icon(
-                onPressed: () => _sendOwnerSummary(context, activeVenue),
-                icon: const Icon(Icons.summarize_outlined, size: 18),
-                label: const Text('Send Today’s Summary on WhatsApp'),
-              ),
-            ),
-          ],
-          _buildAtRiskBanner(activeVenue),
-          _buildFeedbackAlerts(context, activeVenue),
-          const SizedBox(height: 12),
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Redeem Customer Reward at Counter',
-                    style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
-                  ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Ask the customer for their code (e.g. RWD-XXXX or WB-XXXX) to verify & log the repeat visit.',
-                    style: TextStyle(fontSize: 12, color: Colors.white60),
-                  ),
-                  const SizedBox(height: 10),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _redeemCtrl,
-                          textCapitalization: TextCapitalization.characters,
-                          decoration: const InputDecoration(
-                            hintText: 'Enter code (RWD-XXXX)',
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            activeVenue.name,
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w800,
+                              fontSize: 17,
+                            ),
                           ),
+                          Text(
+                            '${activeVenue.stampsRequired} visits → ${activeVenue.rewardTitle} (${activeVenue.code})',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: Colors.white60,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.add_business_outlined, size: 20),
+                      tooltip: 'New Venue',
+                      onPressed: () => _showCreateVenueDialog(context),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () => showDialog<void>(
+                      context: context,
+                      builder: (_) => _CounterQrDialog(
+                        venue: activeVenue,
+                        botWhatsAppNumber: widget.provider.botWhatsAppNumber,
+                      ),
+                    ),
+                    icon: const Icon(Icons.qr_code_2_rounded),
+                    label: const Text('Show Counter QR'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Redeem Customer Code',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _redeemCtrl,
+                        textCapitalization: TextCapitalization.characters,
+                        decoration: const InputDecoration(
+                          hintText: 'RWD-XXXX or WB-XXXX',
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        onPressed: () async {
-                          final res = await widget.provider.redeemCode(
-                            venueId: activeVenue.id,
-                            redeemCode: _redeemCtrl.text,
-                          );
-                          if (!context.mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            SnackBar(content: Text(res.message)),
-                          );
-                          if (res.ok) _redeemCtrl.clear();
-                        },
-                        child: const Text('Redeem'),
-                      ),
-                    ],
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      onPressed: () async {
+                        final res = await widget.provider.redeemCode(
+                          venueId: activeVenue.id,
+                          redeemCode: _redeemCtrl.text,
+                        );
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text(res.message)),
+                        );
+                        if (res.ok) _redeemCtrl.clear();
+                      },
+                      child: const Text('Redeem'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            _StatTile(label: 'Regulars', value: '${stats.totalCustomers}'),
+            const SizedBox(width: 8),
+            _StatTile(label: 'Repeat %', value: '${stats.repeatRatePercent}%'),
+            const SizedBox(width: 8),
+            _StatTile(label: 'Redeemed', value: '${stats.totalRedemptions}'),
+            const SizedBox(width: 8),
+            _StatTile(
+              label: 'Recovered',
+              value: locked ? '••••' : '₹${stats.estimatedRecoveredInr}',
+            ),
+          ],
+        ),
+        if (!locked) ...[
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+            decoration: BoxDecoration(
+              color: const Color(0xFF22F3A8).withOpacity(0.09),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: const Color(0xFF22F3A8).withOpacity(0.28),
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  Icons.trending_up_rounded,
+                  color: Color(0xFF22F3A8),
+                  size: 18,
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '14-Day Pilot · ₹${stats.estimatedRecoveredInr} recovered vs ₹999/mo plan',
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: Color(0xFF22F3A8),
+                    ),
                   ),
+                ),
+              ],
+            ),
+          ),
+        ],
+        if (stats.inactiveCount > 0) ...[
+          const SizedBox(height: 10),
+          InkWell(
+            onTap: widget.onOpenCustomers,
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: Colors.amber.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.amber.withOpacity(0.4)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded,
+                      color: Colors.amber, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '${stats.inactiveCount} regular${stats.inactiveCount == 1 ? '' : 's'} inactive ${activeVenue.winBackDays}+ days (~₹${stats.atRiskInr} at risk)',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.amber,
+                      ),
+                    ),
+                  ),
+                  const Icon(Icons.chevron_right_rounded, color: Colors.amber),
                 ],
               ),
             ),
           ),
         ],
       ],
-    );
-  }
-
-  Widget _buildAnalyticsRow(BusinessVenue venue) {
-    final stats = widget.provider.analyticsForVenue(venue);
-    final locked = widget.provider.isCashierLocked;
-    return Row(
-      children: [
-        _StatTile(label: 'Customers', value: '${stats.totalCustomers}'),
-        const SizedBox(width: 8),
-        _StatTile(label: 'Repeat %', value: '${stats.repeatRatePercent}%'),
-        const SizedBox(width: 8),
-        _StatTile(label: 'Redeemed', value: '${stats.totalRedemptions}'),
-        const SizedBox(width: 8),
-        _StatTile(
-          label: 'Recovered',
-          value: locked ? '••••' : '₹${stats.estimatedRecoveredInr}',
-        ),
-      ],
-    );
-  }
-
-  Future<void> _sendOwnerSummary(
-    BuildContext context,
-    BusinessVenue venue,
-  ) async {
-    final summary = widget.provider.buildOwnerSummaryText(venue);
-    final digits = venue.merchantWhatsApp.replaceAll(RegExp(r'[^0-9]'), '');
-    final uri = Uri.https(
-      'wa.me',
-      digits.isNotEmpty ? '/$digits' : '/',
-      {'text': summary},
-    );
-    var launched = false;
-    try {
-      const ch = MethodChannel('com.liferoi.app/launcher');
-      launched = await ch.invokeMethod<bool>('openUrl', {'url': uri.toString()}) ??
-          false;
-    } catch (_) {}
-    if (!launched && context.mounted) {
-      await Clipboard.setData(ClipboardData(text: summary));
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Daily summary copied to clipboard')),
-        );
-      }
-    }
-  }
-
-  Widget _buildAtRiskBanner(BusinessVenue venue) {
-    final stats = widget.provider.analyticsForVenue(venue);
-    if (stats.inactiveCount == 0) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: InkWell(
-        onTap: widget.onOpenWinBack,
-        borderRadius: BorderRadius.circular(16),
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: Colors.amber.withOpacity(0.12),
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: Colors.amber.withOpacity(0.4)),
-          ),
-          child: Row(
-            children: [
-              const Icon(Icons.warning_amber_rounded, color: Colors.amber),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  '${stats.inactiveCount} regular${stats.inactiveCount == 1 ? '' : 's'} inactive ${venue.winBackDays}+ days (~₹${stats.atRiskInr} at risk) — Tap to win back',
-                  style: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700,
-                    color: Colors.amber,
-                  ),
-                ),
-              ),
-              const Icon(Icons.chevron_right_rounded, color: Colors.amber),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildFeedbackAlerts(BuildContext context, BusinessVenue venue) {
-    final alerts = widget.provider.feedbackAlerts
-        .where((a) => a.venueId == venue.id)
-        .take(3)
-        .toList();
-    if (alerts.isEmpty) return const SizedBox.shrink();
-    return Padding(
-      padding: const EdgeInsets.only(top: 12),
-      child: Card(
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Private Review Shield Alerts (1–3 ⭐)',
-                style: TextStyle(
-                  fontWeight: FontWeight.w800,
-                  fontSize: 13,
-                  color: Colors.redAccent,
-                ),
-              ),
-              const SizedBox(height: 6),
-              for (final a in alerts)
-                ListTile(
-                  dense: true,
-                  contentPadding: EdgeInsets.zero,
-                  title: Text('${a.customerName} · ${a.rating}⭐'),
-                  subtitle: Text(
-                    a.comment ?? a.customerPhone,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 
@@ -555,24 +458,18 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
     final waCtrl = TextEditingController();
     final reviewCtrl = TextEditingController();
     var stamps = selectedTemplate.stampsRequired;
-    var winBackDays = selectedTemplate.winBackDays;
     var rolloverExtraStamps = true;
 
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Create Venue'),
+          title: const Text('Set Up Shop'),
           content: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text(
-                  'Tap your business type (auto-fills offers):',
-                  style: TextStyle(fontSize: 12, color: Colors.white60),
-                ),
-                const SizedBox(height: 6),
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
@@ -588,7 +485,6 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                           rewardCtrl.text = tpl.rewardTitle;
                           ticketCtrl.text = '${tpl.avgTicketInr}';
                           stamps = tpl.stampsRequired;
-                          winBackDays = tpl.winBackDays;
                         });
                       },
                     );
@@ -597,7 +493,7 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                 const SizedBox(height: 10),
                 TextField(
                   controller: nameCtrl,
-                  decoration: const InputDecoration(labelText: 'Shop / Venue Name'),
+                  decoration: const InputDecoration(labelText: 'Shop Name'),
                 ),
                 const SizedBox(height: 8),
                 TextField(
@@ -609,14 +505,14 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                   controller: ticketCtrl,
                   keyboardType: TextInputType.number,
                   decoration:
-                      const InputDecoration(labelText: 'Avg Ticket (₹)'),
+                      const InputDecoration(labelText: 'Avg Bill (₹)'),
                 ),
                 const SizedBox(height: 8),
                 TextField(
                   controller: waCtrl,
                   keyboardType: TextInputType.phone,
                   decoration: const InputDecoration(
-                    labelText: 'Merchant WhatsApp Number',
+                    labelText: 'WhatsApp Number',
                     hintText: 'e.g. 9876543210',
                   ),
                 ),
@@ -626,33 +522,19 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                   keyboardType: TextInputType.url,
                   decoration: const InputDecoration(
                     labelText: 'Google Review Link (optional)',
-                    hintText: 'https://g.page/r/...',
                   ),
                 ),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<int>(
                   value: stamps,
                   decoration:
-                      const InputDecoration(labelText: 'Stamps for Reward'),
+                      const InputDecoration(labelText: 'Stamps Needed'),
                   items: const [3, 4, 5, 7, 10]
                       .map((s) =>
                           DropdownMenuItem(value: s, child: Text('$s stamps')))
                       .toList(),
                   onChanged: (v) {
                     if (v != null) setDialogState(() => stamps = v);
-                  },
-                ),
-                const SizedBox(height: 8),
-                DropdownButtonFormField<int>(
-                  value: winBackDays,
-                  decoration: const InputDecoration(
-                      labelText: 'Win-Back Inactive Days'),
-                  items: const [7, 10, 14, 21, 30]
-                      .map((d) =>
-                          DropdownMenuItem(value: d, child: Text('$d days')))
-                      .toList(),
-                  onChanged: (v) {
-                    if (v != null) setDialogState(() => winBackDays = v);
                   },
                 ),
                 const SizedBox(height: 8),
@@ -664,11 +546,11 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                   items: const [
                     DropdownMenuItem(
                       value: true,
-                      child: Text('Rollover extra stamps (Recommended)'),
+                      child: Text('Rollover extra stamps'),
                     ),
                     DropdownMenuItem(
                       value: false,
-                      child: Text('Cap at target until redeemed'),
+                      child: Text('Cap until redeemed'),
                     ),
                   ],
                   onChanged: (v) {
@@ -696,7 +578,7 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                   rewardTitle: rewardCtrl.text,
                   avgTicketInr: int.tryParse(ticketCtrl.text) ??
                       selectedTemplate.avgTicketInr,
-                  winBackDays: winBackDays,
+                  winBackDays: selectedTemplate.winBackDays,
                   winBackOffer: selectedTemplate.winBackOffer,
                   merchantWhatsApp: waCtrl.text,
                   googleReviewUrl: reviewCtrl.text,
@@ -704,7 +586,7 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
                 );
                 widget.onSelectVenue(created.id);
               },
-              child: const Text('Create'),
+              child: const Text('Save'),
             ),
           ],
         ),
@@ -717,13 +599,11 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: const Text('Join Venue as Staff'),
+        title: const Text('Join Shop as Staff'),
         content: TextField(
           controller: codeCtrl,
           textCapitalization: TextCapitalization.characters,
-          decoration: const InputDecoration(
-            labelText: 'Venue Code (VEN-XXXXXX)',
-          ),
+          decoration: const InputDecoration(labelText: 'Shop Code (VEN-XXXXXX)'),
         ),
         actions: [
           TextButton(
@@ -733,11 +613,8 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
           FilledButton(
             onPressed: () async {
               Navigator.pop(ctx);
-              final res =
-                  await widget.provider.joinVenueByCode(codeCtrl.text);
-              if (res.venue != null) {
-                widget.onSelectVenue(res.venue!.id);
-              }
+              final res = await widget.provider.joinVenueByCode(codeCtrl.text);
+              if (res.venue != null) widget.onSelectVenue(res.venue!.id);
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(content: Text(res.message)),
@@ -752,24 +629,17 @@ class _MerchantOverviewTabState extends State<_MerchantOverviewTab> {
   }
 }
 
-class _WinBackTab extends StatefulWidget {
+class _CustomersTab extends StatelessWidget {
   final LoyaltyProvider provider;
   final String? selectedVenueId;
 
-  const _WinBackTab({
+  const _CustomersTab({
     required this.provider,
     required this.selectedVenueId,
   });
 
-  @override
-  State<_WinBackTab> createState() => _WinBackTabState();
-}
-
-class _WinBackTabState extends State<_WinBackTab> {
   static const MethodChannel _launcherChannel =
       MethodChannel('com.liferoi.app/launcher');
-
-  final _blastCtrl = TextEditingController(text: '15% off today 3–6 PM');
 
   Future<void> _sendViaWhatsApp(
     BuildContext context,
@@ -782,9 +652,8 @@ class _WinBackTabState extends State<_WinBackTab> {
         ? '${card.activeOfferLabel} (Code: ${card.activeRedeemCode})'
         : venue.winBackOffer;
     final msg =
-        'Hi ${card.customerName}! We miss you at ${venue.name}. Here is a special perk for your next visit: $offerText';
+        'Hi ${card.customerName}! We miss you at ${venue.name}. Here is a perk for your next visit: $offerText';
     final uri = Uri.https('wa.me', '/$phone', {'text': msg});
-
     var launched = false;
     try {
       launched = await _launcherChannel.invokeMethod<bool>(
@@ -793,14 +662,11 @@ class _WinBackTabState extends State<_WinBackTab> {
           ) ??
           false;
     } catch (_) {}
-
     if (!launched && context.mounted) {
       await Clipboard.setData(ClipboardData(text: msg));
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('WhatsApp not available; copied message to clipboard'),
-          ),
+          const SnackBar(content: Text('Copied message to clipboard')),
         );
       }
     }
@@ -817,7 +683,6 @@ class _WinBackTabState extends State<_WinBackTab> {
         : '${card.stampsCount}/${venue.stampsRequired} stamps · ${venue.winBackOffer}';
     final msg = 'Hi ${card.customerName}! ${venue.name}: $offerText';
     final uri = Uri(scheme: 'sms', path: phone, queryParameters: {'body': msg});
-
     var launched = false;
     try {
       launched = await _launcherChannel.invokeMethod<bool>(
@@ -826,31 +691,22 @@ class _WinBackTabState extends State<_WinBackTab> {
           ) ??
           false;
     } catch (_) {}
-
     if (!launched && context.mounted) {
       await Clipboard.setData(ClipboardData(text: msg));
       if (context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('SMS app unavailable; copied message to clipboard'),
-          ),
+          const SnackBar(content: Text('Copied SMS to clipboard')),
         );
       }
     }
   }
 
   @override
-  void dispose() {
-    _blastCtrl.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final venues = widget.provider.venues;
+    final venues = provider.venues;
     final venue = venues.isEmpty
         ? null
-        : (venues.where((v) => v.id == widget.selectedVenueId).firstOrNull ??
+        : (venues.where((v) => v.id == selectedVenueId).firstOrNull ??
             venues.first);
 
     if (venue == null) {
@@ -858,202 +714,44 @@ class _WinBackTabState extends State<_WinBackTab> {
         child: Padding(
           padding: EdgeInsets.all(24),
           child: Text(
-            'Create or load a venue in Overview first to manage win-back campaigns.',
-            textAlign: TextAlign.center,
+            'Set up your shop in Counter first.',
             style: TextStyle(color: Colors.white60),
           ),
         ),
       );
     }
 
-    final venueCards = widget.provider.cards
-        .where((c) => c.venueId == venue.id)
-        .toList();
-    final campaigns = widget.provider.campaigns
-        .where((c) => c.venueId == venue.id)
-        .take(4)
-        .toList();
+    final venueCards =
+        provider.cards.where((c) => c.venueId == venue.id).toList();
     final now = DateTime.now();
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Automated Win-Back Rule',
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
-                ),
-                const SizedBox(height: 4),
-                Text(
-                  'Customers inactive for ${venue.winBackDays}+ days automatically receive "${venue.winBackOffer}".',
-                  style: const TextStyle(fontSize: 12, color: Colors.white60),
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: () async {
-                      final sent = await widget.provider.runWinBackSweep(venue);
-                      if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            sent > 0
-                                ? 'Sent $sent win-back comeback offers!'
-                                : 'No inactive customers (>=${venue.winBackDays}d) right now.',
-                          ),
-                        ),
-                      );
-                    },
-                    icon: const Icon(Icons.auto_mode_rounded, size: 18),
-                    label: Text('Send ${venue.winBackDays}-Day Win-Back Offers'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 12),
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Slow-Hour Flash Blast',
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 15),
-                ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 4,
-                  children: [
-                    ...BusinessTemplate.forCategory(venue.category)
-                        .slowHourPresets,
-                    ...BusinessTemplate.seasonalPresets,
-                  ].map((preset) {
-                    return ActionChip(
-                      label: Text(preset, style: const TextStyle(fontSize: 11)),
-                      visualDensity: VisualDensity.compact,
-                      onPressed: () => _blastCtrl.text = preset,
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 8),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _blastCtrl,
-                        decoration: const InputDecoration(
-                          labelText: 'Offer Text',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton.tonal(
-                      onPressed: () async {
-                        final sent = await widget.provider.sendSlowHourBlast(
-                          venue: venue,
-                          offerText: _blastCtrl.text,
-                        );
-                        if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content:
-                                Text('Sent Slow-Hour Blast to $sent guests!'),
-                          ),
-                        );
-                      },
-                      child: const Text('Blast'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                InkWell(
-                  onTap: () async {
-                    final picked = await showTimePicker(
-                      context: context,
-                      initialTime: widget.provider.quietHourReminder ??
-                          const TimeOfDay(hour: 14, minute: 45),
-                    );
-                    if (picked != null) {
-                      await widget.provider.setQuietHourReminder(picked);
-                      if (context.mounted) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              'Quiet-hour reminder set for ${picked.format(context)}',
-                            ),
-                          ),
-                        );
-                      }
-                    }
-                  },
-                  borderRadius: BorderRadius.circular(12),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 6),
-                    child: Row(
-                      children: [
-                        const Icon(Icons.notifications_active_outlined,
-                            size: 18, color: Color(0xFF22F3A8)),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            widget.provider.quietHourReminder != null
-                                ? 'Quiet-hour reminder: ${widget.provider.quietHourReminder!.format(context)}'
-                                : 'Set daily quiet-hour blast reminder',
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: Colors.white70,
-                            ),
-                          ),
-                        ),
-                        if (widget.provider.quietHourReminder != null)
-                          IconButton(
-                            icon: const Icon(Icons.close_rounded, size: 16),
-                            onPressed: () =>
-                                widget.provider.setQuietHourReminder(null),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-        const SizedBox(height: 16),
         Row(
           children: [
             Expanded(
               child: Text(
-                'Customers (${venueCards.length})',
+                'Regulars (${venueCards.length})',
                 style:
-                    const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+                    const TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
               ),
             ),
             FilledButton.tonalIcon(
-              onPressed: () => _showQuickAddCustomerDialog(context, venue),
+              onPressed: () => _showAddGuestDialog(context, venue),
               icon: const Icon(Icons.person_add_alt_1_rounded, size: 16),
               label: const Text('Add Guest'),
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 10),
         if (venueCards.isEmpty)
           const Card(
             child: Padding(
               padding: EdgeInsets.all(16),
               child: Text(
                 'No customers yet. Customers appear here when they scan your Counter QR or when you add a guest.',
-                style: TextStyle(fontSize: 12, color: Colors.white60),
+                style: TextStyle(fontSize: 13, color: Colors.white60),
               ),
             ),
           )
@@ -1077,14 +775,14 @@ class _WinBackTabState extends State<_WinBackTab> {
                       ),
                     ),
                     title: Text(
-                      '${c.customerName} (${c.customerPhone})',
+                      c.customerName,
                       style: const TextStyle(
                         fontWeight: FontWeight.w700,
                         fontSize: 14,
                       ),
                     ),
                     subtitle: Text(
-                      '${c.stampsCount}/${venue.stampsRequired} stamps · ${daysAgo == 0 ? 'today' : '${daysAgo}d ago'}${c.hasActiveOffer ? ' · Code: ${c.activeRedeemCode}' : ''}',
+                      '${c.stampsCount}/${venue.stampsRequired} stamps · ${daysAgo == 0 ? 'today' : '${daysAgo}d ago'}${c.hasActiveOffer ? ' · ${c.activeRedeemCode}' : ''}',
                       style: const TextStyle(fontSize: 12),
                     ),
                     trailing: Row(
@@ -1098,7 +796,7 @@ class _WinBackTabState extends State<_WinBackTab> {
                             size: 20,
                           ),
                           onPressed: () async {
-                            final res = await widget.provider.checkIn(
+                            final res = await provider.checkIn(
                               venueCode: venue.code,
                               customerPhone: c.customerPhone,
                               customerName: c.customerName,
@@ -1111,7 +809,7 @@ class _WinBackTabState extends State<_WinBackTab> {
                           },
                         ),
                         IconButton(
-                          tooltip: 'Send on Personal WhatsApp',
+                          tooltip: 'WhatsApp',
                           icon: const Icon(
                             Icons.chat_rounded,
                             color: Color(0xFF22F3A8),
@@ -1121,7 +819,7 @@ class _WinBackTabState extends State<_WinBackTab> {
                               _sendViaWhatsApp(context, venue, c),
                         ),
                         IconButton(
-                          tooltip: 'Send via SMS',
+                          tooltip: 'SMS',
                           icon: const Icon(
                             Icons.sms_outlined,
                             color: Colors.white70,
@@ -1136,30 +834,16 @@ class _WinBackTabState extends State<_WinBackTab> {
               },
             ),
           ],
-        if (campaigns.isNotEmpty) ...[
-          const SizedBox(height: 12),
-          const Text(
-            'Recent Campaigns',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
-          ),
-          const SizedBox(height: 6),
-          for (final cmp in campaigns)
-            Text(
-              '• ${cmp.title}: "${cmp.offerText}" (${cmp.sentCount} sent · ${DateFormat('MMM d').format(cmp.createdAt)})',
-              style: const TextStyle(fontSize: 11, color: Colors.white54),
-            ),
-        ],
       ],
     );
   }
 
-  Future<void> _showQuickAddCustomerDialog(
+  Future<void> _showAddGuestDialog(
     BuildContext context,
     BusinessVenue venue,
   ) async {
     final phoneCtrl = TextEditingController();
     final nameCtrl = TextEditingController();
-
     await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -1170,7 +854,7 @@ class _WinBackTabState extends State<_WinBackTab> {
             TextField(
               controller: phoneCtrl,
               keyboardType: TextInputType.phone,
-              decoration: const InputDecoration(labelText: 'WhatsApp Number'),
+              decoration: const InputDecoration(labelText: 'Phone Number'),
             ),
             const SizedBox(height: 8),
             TextField(
@@ -1188,7 +872,7 @@ class _WinBackTabState extends State<_WinBackTab> {
             onPressed: () async {
               if (phoneCtrl.text.trim().isEmpty) return;
               Navigator.pop(ctx);
-              final res = await widget.provider.checkIn(
+              final res = await provider.checkIn(
                 venueCode: venue.code,
                 customerPhone: phoneCtrl.text,
                 customerName: nameCtrl.text,
@@ -1207,83 +891,88 @@ class _WinBackTabState extends State<_WinBackTab> {
   }
 }
 
-class _SettingsTab extends StatelessWidget {
+class _SettingsScreen extends StatelessWidget {
   final LoyaltyProvider provider;
 
-  const _SettingsTab({required this.provider});
+  const _SettingsScreen({required this.provider});
 
   @override
   Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        Card(
-          child: Column(
-            children: [
-              ListTile(
-                leading: const Icon(
-                  Icons.smart_toy_outlined,
-                  color: Color(0xFF22F3A8),
+    return Scaffold(
+      appBar: AppBar(title: const Text('Settings')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          Card(
+            child: Column(
+              children: [
+                ListTile(
+                  leading: const Icon(
+                    Icons.smart_toy_outlined,
+                    color: Color(0xFF22F3A8),
+                  ),
+                  title: const Text('Central Bot WhatsApp Number'),
+                  subtitle: Text(
+                    provider.botWhatsAppNumber.isEmpty
+                        ? 'Not set · Tap to connect Cloud API bot'
+                        : '+${provider.botWhatsAppNumber}',
+                  ),
+                  onTap: () => _showBotNumberDialog(context, provider),
                 ),
-                title: const Text('Central Bot WhatsApp Number'),
-                subtitle: Text(
-                  provider.botWhatsAppNumber.isEmpty
-                      ? 'Not set · Tap to connect your Cloud API bot'
-                      : '+${provider.botWhatsAppNumber} · Auto-stamps via QR',
+                const Divider(height: 1, color: Colors.white10),
+                ListTile(
+                  leading: const Icon(
+                    Icons.lock_outline_rounded,
+                    color: Color(0xFF22F3A8),
+                  ),
+                  title: const Text('Owner PIN (Cashier Lock)'),
+                  subtitle: Text(
+                    provider.hasOwnerPin
+                        ? 'Enabled · Protects Revenue & Settings'
+                        : 'Off · Tap to set a 4-digit PIN',
+                  ),
+                  onTap: () => _showSetPinDialog(context, provider),
                 ),
-                onTap: () => _showBotNumberDialog(context, provider),
-              ),
-              const Divider(height: 1, color: Colors.white10),
-              ListTile(
-                leading: const Icon(
-                  Icons.lock_outline_rounded,
-                  color: Color(0xFF22F3A8),
+                const Divider(height: 1, color: Colors.white10),
+                ListTile(
+                  leading: const Icon(Icons.sync_rounded),
+                  title: const Text('Sync with Cloud'),
+                  onTap: () async {
+                    await provider.syncCloudCounters();
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Synced with Cloud')),
+                      );
+                    }
+                  },
                 ),
-                title: const Text('Owner PIN (Cashier Lock)'),
-                subtitle: Text(
-                  provider.hasOwnerPin
-                      ? 'Enabled · Protects Revenue & Settings from staff'
-                      : 'Off · Tap to set a 4-digit Owner PIN',
+                const Divider(height: 1, color: Colors.white10),
+                ListTile(
+                  leading: const Icon(Icons.auto_awesome_rounded),
+                  title: const Text('Load Demo Café'),
+                  onTap: () async {
+                    await provider.loadDemoData();
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(content: Text('Demo café loaded')),
+                      );
+                    }
+                  },
                 ),
-                onTap: () => _showSetPinDialog(context, provider),
-              ),
-              const Divider(height: 1, color: Colors.white10),
-              ListTile(
-                leading: const Icon(
-                  Icons.auto_awesome_rounded,
-                  color: Color(0xFF22F3A8),
+                const Divider(height: 1, color: Colors.white10),
+                ListTile(
+                  leading: const Icon(
+                    Icons.delete_outline_rounded,
+                    color: Colors.redAccent,
+                  ),
+                  title: const Text('Clear Local Data'),
+                  onTap: () => _confirmAndClearData(context, provider),
                 ),
-                title: const Text('Load Demo Café & Customers'),
-                subtitle: const Text(
-                  'Adds Third Wave Coffee + an inactive 16d customer for testing',
-                ),
-                onTap: () async {
-                  await provider.loadDemoData();
-                  if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                        content: Text('Demo café & customers loaded'),
-                      ),
-                    );
-                  }
-                },
-              ),
-              const Divider(height: 1, color: Colors.white10),
-              ListTile(
-                leading: const Icon(Icons.delete_outline_rounded,
-                    color: Colors.redAccent),
-                title: const Text('Clear Local Data'),
-                subtitle: Text(
-                  provider.hasOwnerPin
-                      ? 'Owner PIN required · Removes all venues & cards'
-                      : 'Removes all venues, cards, and campaigns',
-                ),
-                onTap: () => _confirmAndClearData(context, provider),
-              ),
-            ],
+              ],
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1299,10 +988,7 @@ class _SettingsTab extends StatelessWidget {
         content: TextField(
           controller: ctrl,
           keyboardType: TextInputType.phone,
-          decoration: const InputDecoration(
-            labelText: 'Bot WhatsApp Number',
-            hintText: 'e.g. 919876543210',
-          ),
+          decoration: const InputDecoration(hintText: 'e.g. 919876543210'),
         ),
         actions: [
           TextButton(
@@ -1313,11 +999,41 @@ class _SettingsTab extends StatelessWidget {
             onPressed: () async {
               Navigator.pop(ctx);
               await provider.setBotWhatsAppNumber(ctrl.text);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Bot WhatsApp number saved')),
-                );
-              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _showSetPinDialog(
+    BuildContext context,
+    LoyaltyProvider provider,
+  ) async {
+    final ctrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Set 4-Digit Owner PIN'),
+        content: TextField(
+          controller: ctrl,
+          keyboardType: TextInputType.number,
+          obscureText: true,
+          maxLength: 4,
+          decoration: const InputDecoration(
+            labelText: '4-digit PIN (blank to disable)',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              Navigator.pop(ctx);
+              await provider.setOwnerPin(ctrl.text);
             },
             child: const Text('Save'),
           ),
@@ -1337,12 +1053,8 @@ class _SettingsTab extends StatelessWidget {
         title: const Text('Clear Local Data?'),
         content: Column(
           mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'This permanently removes all local venues, stamp cards, and campaigns.',
-              style: TextStyle(fontSize: 13),
-            ),
+            const Text('Removes all local shops, stamp cards, and campaigns.'),
             if (provider.hasOwnerPin) ...[
               const SizedBox(height: 12),
               TextField(
@@ -1350,9 +1062,8 @@ class _SettingsTab extends StatelessWidget {
                 keyboardType: TextInputType.number,
                 obscureText: true,
                 maxLength: 4,
-                decoration: const InputDecoration(
-                  labelText: 'Enter 4-digit Owner PIN',
-                ),
+                decoration:
+                    const InputDecoration(labelText: 'Enter 4-digit Owner PIN'),
               ),
             ],
           ],
@@ -1380,96 +1091,6 @@ class _SettingsTab extends StatelessWidget {
       return;
     }
     await provider.clearAllData();
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Local data cleared')),
-      );
-    }
-  }
-
-  Future<void> _showSetPinDialog(
-    BuildContext context,
-    LoyaltyProvider provider,
-  ) async {
-    final ctrl = TextEditingController();
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Set 4-Digit Owner PIN'),
-        content: TextField(
-          controller: ctrl,
-          keyboardType: TextInputType.number,
-          obscureText: true,
-          maxLength: 4,
-          decoration: const InputDecoration(
-            labelText: '4-digit PIN (leave blank to disable)',
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () async {
-              Navigator.pop(ctx);
-              await provider.setOwnerPin(ctrl.text);
-              if (context.mounted) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  SnackBar(
-                    content: Text(
-                      ctrl.text.trim().isEmpty
-                          ? 'Owner PIN disabled'
-                          : 'Owner PIN saved',
-                    ),
-                  ),
-                );
-              }
-            },
-            child: const Text('Save'),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PinLockedTab extends StatelessWidget {
-  final VoidCallback onUnlock;
-
-  const _PinLockedTab({required this.onUnlock});
-
-  @override
-  Widget build(BuildContext context) {
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.lock_outline_rounded,
-                size: 46, color: Colors.amber),
-            const SizedBox(height: 12),
-            const Text(
-              'Cashier Mode Active',
-              style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
-            ),
-            const SizedBox(height: 6),
-            const Text(
-              'Enter the 4-digit Owner PIN to access Settings and Revenue.',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 13, color: Colors.white60),
-            ),
-            const SizedBox(height: 16),
-            FilledButton.icon(
-              onPressed: onUnlock,
-              icon: const Icon(Icons.lock_open_rounded),
-              label: const Text('Unlock Owner Mode'),
-            ),
-          ],
-        ),
-      ),
-    );
   }
 }
 
