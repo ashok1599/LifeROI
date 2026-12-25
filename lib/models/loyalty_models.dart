@@ -105,8 +105,10 @@ class CustomerLoyaltyCard {
   final int totalVisits;
   final DateTime cycleStartedAt;
   final DateTime lastVisitAt;
+  final List<DateTime> visitHistory;
   final String? activeRedeemCode;
   final String? activeOfferLabel;
+  final DateTime? offerExpiresAt;
   final bool isStampReward;
   final int redeemedCount;
 
@@ -121,11 +123,14 @@ class CustomerLoyaltyCard {
     this.totalVisits = 0,
     DateTime? cycleStartedAt,
     required this.lastVisitAt,
+    List<DateTime>? visitHistory,
     this.activeRedeemCode,
     this.activeOfferLabel,
+    this.offerExpiresAt,
     this.isStampReward = false,
     this.redeemedCount = 0,
-  }) : cycleStartedAt = cycleStartedAt ?? lastVisitAt;
+  })  : cycleStartedAt = cycleStartedAt ?? lastVisitAt,
+        visitHistory = visitHistory ?? [lastVisitAt];
 
   DateTime get cycleExpiresAt => DateTime(
         cycleStartedAt.year,
@@ -138,16 +143,23 @@ class CustomerLoyaltyCard {
   bool isCycleExpired([DateTime? now]) =>
       !(now ?? DateTime.now()).isBefore(cycleExpiresAt);
 
+  bool isOfferExpired([DateTime? now]) =>
+      offerExpiresAt != null && !(now ?? DateTime.now()).isBefore(offerExpiresAt!);
+
   bool get hasActiveOffer =>
-      activeRedeemCode != null && activeRedeemCode!.trim().isNotEmpty;
+      activeRedeemCode != null &&
+      activeRedeemCode!.trim().isNotEmpty &&
+      !isOfferExpired();
 
   CustomerLoyaltyCard copyWith({
     int? stampsCount,
     int? totalVisits,
     DateTime? cycleStartedAt,
     DateTime? lastVisitAt,
+    List<DateTime>? visitHistory,
     String? activeRedeemCode,
     String? activeOfferLabel,
+    DateTime? offerExpiresAt,
     bool clearActiveOffer = false,
     bool? isStampReward,
     int? redeemedCount,
@@ -163,10 +175,13 @@ class CustomerLoyaltyCard {
       totalVisits: totalVisits ?? this.totalVisits,
       cycleStartedAt: cycleStartedAt ?? this.cycleStartedAt,
       lastVisitAt: lastVisitAt ?? this.lastVisitAt,
+      visitHistory: visitHistory ?? this.visitHistory,
       activeRedeemCode:
           clearActiveOffer ? null : (activeRedeemCode ?? this.activeRedeemCode),
       activeOfferLabel:
           clearActiveOffer ? null : (activeOfferLabel ?? this.activeOfferLabel),
+      offerExpiresAt:
+          clearActiveOffer ? null : (offerExpiresAt ?? this.offerExpiresAt),
       isStampReward:
           clearActiveOffer ? false : (isStampReward ?? this.isStampReward),
       redeemedCount: redeemedCount ?? this.redeemedCount,
@@ -184,8 +199,11 @@ class CustomerLoyaltyCard {
         'totalVisits': totalVisits,
         'cycleStartedAt': cycleStartedAt.toIso8601String(),
         'lastVisitAt': lastVisitAt.toIso8601String(),
+        'visitHistory': visitHistory.map((d) => d.toIso8601String()).toList(),
         if (activeRedeemCode != null) 'activeRedeemCode': activeRedeemCode,
         if (activeOfferLabel != null) 'activeOfferLabel': activeOfferLabel,
+        if (offerExpiresAt != null)
+          'offerExpiresAt': offerExpiresAt!.toIso8601String(),
         'isStampReward': isStampReward,
         'redeemedCount': redeemedCount,
       };
@@ -194,6 +212,12 @@ class CustomerLoyaltyCard {
     final lastVisit =
         DateTime.tryParse((json['lastVisitAt'] as String?) ?? '') ??
             DateTime.now();
+    final rawHistory = json['visitHistory'] as List<dynamic>?;
+    final parsedHistory = rawHistory
+            ?.map((e) => DateTime.tryParse(e.toString()))
+            .whereType<DateTime>()
+            .toList() ??
+        [lastVisit];
     return CustomerLoyaltyCard(
       id: (json['id'] as String?) ?? '',
       venueId: (json['venueId'] as String?) ?? '',
@@ -207,8 +231,12 @@ class CustomerLoyaltyCard {
           DateTime.tryParse((json['cycleStartedAt'] as String?) ?? '') ??
               lastVisit,
       lastVisitAt: lastVisit,
+      visitHistory: parsedHistory.isEmpty ? [lastVisit] : parsedHistory,
       activeRedeemCode: json['activeRedeemCode'] as String?,
       activeOfferLabel: json['activeOfferLabel'] as String?,
+      offerExpiresAt: DateTime.tryParse(
+        (json['offerExpiresAt'] as String?) ?? '',
+      ),
       isStampReward: json['isStampReward'] as bool? ?? false,
       redeemedCount: (json['redeemedCount'] as num?)?.toInt() ?? 0,
     );

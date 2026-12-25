@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/loyalty_models.dart';
+import '../services/firestore_sync_service.dart';
 import '../services/loyalty_engine_service.dart';
 import '../services/notification_service.dart';
 
@@ -19,6 +21,8 @@ class LoyaltyProvider extends ChangeNotifier {
   String _botWhatsAppNumber = '';
   String _ownerPin = '';
   bool _isCashierLocked = false;
+  final Map<String, StreamSubscription<QuerySnapshot<Map<String, dynamic>>>>
+      _cardListeners = {};
 
   List<BusinessVenue> get venues => _venues;
   List<CustomerLoyaltyCard> get cards => _cards;
@@ -115,6 +119,50 @@ class LoyaltyProvider extends ChangeNotifier {
           await LoyaltyEngineService.instance.loadFeedbackAlerts(_venues.first.id);
     }
     notifyListeners();
+    await _attachLiveCardListeners();
+  }
+
+  Future<void> _attachLiveCardListeners() async {
+    try {
+      if (!await FirestoreSyncService.instance.isEnabled() ||
+          !await FirestoreSyncService.instance.initialize()) {
+        return;
+      }
+      final activeIds = _venues.map((v) => v.id).toSet();
+      final staleIds =
+          _cardListeners.keys.where((id) => !activeIds.contains(id)).toList();
+      for (final id in staleIds) {
+        await _cardListeners.remove(id)?.cancel();
+      }
+      for (final v in _venues) {
+        if (_cardListeners.containsKey(v.id)) continue;
+        final sub = FirebaseFirestore.instance
+            .collection('loyalty_venues')
+            .doc(v.id)
+            .collection('cards')
+            .snapshots()
+            .listen((snap) async {
+          final remoteCards = snap.docs
+              .map((doc) => CustomerLoyaltyCard.fromJson(doc.data()))
+              .toList();
+          if (remoteCards.isEmpty) return;
+          _cards = await LoyaltyEngineService.instance.mergeRemoteCards(
+            remoteCards,
+          );
+          notifyListeners();
+        }, onError: (_) {});
+        _cardListeners[v.id] = sub;
+      }
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    for (final sub in _cardListeners.values) {
+      unawaited(sub.cancel());
+    }
+    _cardListeners.clear();
+    super.dispose();
   }
 
   Future<void> setQuietHourReminder(TimeOfDay? time) async {

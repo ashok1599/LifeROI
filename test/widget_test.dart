@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:life_roi/main.dart';
 import 'package:life_roi/models/loyalty_models.dart';
 import 'package:life_roi/providers/loyalty_provider.dart';
+import 'package:life_roi/screens/admin_console_screen.dart';
 import 'package:life_roi/services/loyalty_engine_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -235,5 +236,130 @@ void main() {
       redeemCode: capCard.activeRedeemCode!,
     );
     expect(resCap.card!.stampsCount, 0);
+  });
+
+  test('visitHistory tracks exact timestamps and fetchAllForAdmin aggregates venues & cards', () async {
+    SharedPreferences.setMockInitialValues({});
+    final v1 = await LoyaltyEngineService.instance.createVenue(
+      name: 'Roast House',
+      category: 'Café',
+      stampsRequired: 5,
+      rewardTitle: 'Free Cold Brew',
+    );
+    final v2 = await LoyaltyEngineService.instance.createVenue(
+      name: 'Slice Lab',
+      category: 'Bakery',
+      stampsRequired: 4,
+      rewardTitle: 'Free Croissant',
+    );
+
+    final t1 = DateTime(2026, 12, 10, 10, 30);
+    final t2 = DateTime(2026, 12, 15, 18, 15);
+    final t3 = DateTime(2026, 12, 20, 9, 0);
+
+    await LoyaltyEngineService.instance.checkInByCode(
+      venueCode: v1.code,
+      customerPhone: '9888877777',
+      customerName: 'Aarav',
+      now: t1,
+    );
+    await LoyaltyEngineService.instance.checkInByCode(
+      venueCode: v1.code,
+      customerPhone: '9888877777',
+      customerName: 'Aarav',
+      now: t2,
+    );
+    await LoyaltyEngineService.instance.checkInByCode(
+      venueCode: v2.code,
+      customerPhone: '9888877777',
+      customerName: 'Aarav',
+      now: t3,
+    );
+
+    final adminData = await LoyaltyEngineService.instance.fetchAllForAdmin();
+    expect(adminData.venues.length, 2);
+    expect(adminData.cards.length, 2);
+
+    final v1Card = adminData.cards.firstWhere((c) => c.venueId == v1.id);
+    expect(v1Card.visitHistory.length, 2);
+    expect(v1Card.visitHistory.first, t1);
+    expect(v1Card.visitHistory.last, t2);
+
+    final v2Card = adminData.cards.firstWhere((c) => c.venueId == v2.id);
+    expect(v2Card.visitHistory, [t3]);
+  });
+
+  testWidgets('AdminConsoleScreen restricts access to allowed admin email only', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(
+      MaterialApp(
+        home: AdminConsoleScreen(
+          onAuthenticate: (email, password) async =>
+              email == 'ashokkumar1599@gmail.com' && password == 'MySecret99',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Platform Admin Only'), findsOneWidget);
+    final fields = find.byType(TextField);
+    expect(fields, findsNWidgets(2));
+
+    await tester.enterText(fields.at(0), 'merchant@cafe.com');
+    await tester.enterText(fields.at(1), 'MySecret99');
+    await tester.tap(find.text('Sign In as Admin'));
+    await tester.pumpAndSettle();
+    expect(find.text('Access restricted to Platform Admin only.'), findsOneWidget);
+
+    await tester.enterText(fields.at(0), 'ashokkumar1599@gmail.com');
+    await tester.enterText(fields.at(1), 'MySecret99');
+    await tester.tap(find.text('Sign In as Admin'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+
+    expect(find.text('TimeLine · Platform Admin'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Sign Out & Lock'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Platform Admin Only'), findsOneWidget);
+  });
+
+  test('Win-back and blast codes expire after 7 days and cannot be redeemed', () async {
+    SharedPreferences.setMockInitialValues({});
+    final venue = await LoyaltyEngineService.instance.createVenue(
+      name: 'Expiry Brew',
+      category: 'Café',
+      stampsRequired: 5,
+      rewardTitle: 'Free Latte',
+      winBackDays: 10,
+    );
+
+    final visitTime = DateTime(2026, 12, 1, 10, 0);
+    await LoyaltyEngineService.instance.checkInByCode(
+      venueCode: venue.code,
+      customerPhone: '9555544444',
+      customerName: 'Neha',
+      now: visitTime,
+    );
+
+    final sweepTime = visitTime.add(const Duration(days: 12));
+    final sent = await LoyaltyEngineService.instance.runWinBackSweep(
+      venue: venue,
+      now: sweepTime,
+    );
+    expect(sent, 1);
+
+    final cards = await LoyaltyEngineService.instance.loadCards(now: sweepTime);
+    final code = cards.first.activeRedeemCode!;
+    expect(code.startsWith('WB-'), isTrue);
+
+    final afterExpiry = sweepTime.add(const Duration(days: 8));
+    final res = await LoyaltyEngineService.instance.redeemCode(
+      venueId: venue.id,
+      redeemCode: code,
+      now: afterExpiry,
+    );
+    expect(res.ok, isFalse);
   });
 }

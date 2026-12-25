@@ -74,15 +74,20 @@ class LoyaltyEngineService {
           .toList();
       var resetAny = false;
       final normalized = parsed.map((c) {
-        if (c.stampsCount > 0 && c.isCycleExpired(ref)) {
+        var next = c;
+        if (next.stampsCount > 0 && next.isCycleExpired(ref)) {
           resetAny = true;
-          return c.copyWith(
+          next = next.copyWith(
             stampsCount: 0,
             cycleStartedAt: ref,
-            clearActiveOffer: c.isStampReward,
+            clearActiveOffer: next.isStampReward,
           );
         }
-        return c;
+        if (next.activeRedeemCode != null && next.isOfferExpired(ref)) {
+          resetAny = true;
+          next = next.copyWith(clearActiveOffer: true);
+        }
+        return next;
       }).toList();
       if (resetAny) {
         await saveCards(normalized);
@@ -140,7 +145,7 @@ class LoyaltyEngineService {
     final cleanWa = merchantWhatsApp.replaceAll(RegExp(r'[^0-9]'), '');
     final normalizedWa = cleanWa.length == 10 ? '91$cleanWa' : cleanWa;
     final venue = BusinessVenue(
-      id: 'ven_${DateTime.now().millisecondsSinceEpoch}',
+      id: 'ven_${DateTime.now().microsecondsSinceEpoch}_${_randomCode('X', length: 3)}',
       name: name.trim(),
       category: category.trim().isEmpty ? 'Café' : category.trim(),
       code: _randomCode('VEN'),
@@ -222,6 +227,29 @@ class LoyaltyEngineService {
       }
       await saveCards(mergedCards.values.toList());
     } catch (_) {}
+  }
+
+  /// Merges real-time Firestore card snapshots into local storage without
+  /// overwriting newer local visits.
+  Future<List<CustomerLoyaltyCard>> mergeRemoteCards(
+    List<CustomerLoyaltyCard> remoteCards,
+  ) async {
+    final mergedCards = <String, CustomerLoyaltyCard>{
+      for (final c in await loadCards()) c.id: c,
+    };
+    var changed = false;
+    for (final remote in remoteCards) {
+      final local = mergedCards[remote.id];
+      if (local == null || remote.totalVisits > local.totalVisits) {
+        mergedCards[remote.id] = remote;
+        changed = true;
+      }
+    }
+    final result = mergedCards.values.toList();
+    if (changed) {
+      await saveCards(result);
+    }
+    return result;
   }
 
   /// Allows a second cashier/staff phone to join an existing Firestore venue by its VEN-XXXXXX code.
@@ -339,7 +367,7 @@ class LoyaltyEngineService {
       const stamps = 1;
       final unlocked = stamps >= venue.stampsRequired;
       updated = CustomerLoyaltyCard(
-        id: 'card_${ts.millisecondsSinceEpoch}',
+        id: 'card_${ts.microsecondsSinceEpoch}_${_randomCode('C', length: 3)}',
         venueId: venue.id,
         venueName: venue.name,
         venueCode: venue.code,
@@ -349,8 +377,12 @@ class LoyaltyEngineService {
         totalVisits: 1,
         cycleStartedAt: ts,
         lastVisitAt: ts,
+        visitHistory: [ts],
         activeRedeemCode: unlocked ? _randomCode('RWD', length: 4) : null,
         activeOfferLabel: unlocked ? venue.rewardTitle : null,
+        offerExpiresAt: unlocked
+            ? DateTime(ts.year, ts.month + 3, ts.day, ts.hour, ts.minute)
+            : null,
         isStampReward: unlocked,
       );
       await saveCards([updated, ...cards]);
@@ -372,6 +404,7 @@ class LoyaltyEngineService {
         totalVisits: existing.totalVisits + 1,
         cycleStartedAt: nextCycleStart,
         lastVisitAt: ts,
+        visitHistory: [...existing.visitHistory, ts],
         clearActiveOffer: expired && existing.isStampReward,
         activeRedeemCode: unlocked && (expired || !existing.hasActiveOffer)
             ? _randomCode('RWD', length: 4)
@@ -379,6 +412,15 @@ class LoyaltyEngineService {
         activeOfferLabel: unlocked && (expired || !existing.hasActiveOffer)
             ? venue.rewardTitle
             : existing.activeOfferLabel,
+        offerExpiresAt: unlocked && (expired || !existing.hasActiveOffer)
+            ? DateTime(
+                nextCycleStart.year,
+                nextCycleStart.month + 3,
+                nextCycleStart.day,
+                nextCycleStart.hour,
+                nextCycleStart.minute,
+              )
+            : existing.offerExpiresAt,
         isStampReward: unlocked && (expired || !existing.hasActiveOffer)
             ? true
             : existing.isStampReward,
@@ -398,13 +440,15 @@ class LoyaltyEngineService {
   Future<({bool ok, String message, CustomerLoyaltyCard? card})> redeemCode({
     required String venueId,
     required String redeemCode,
+    DateTime? now,
   }) async {
     final clean = redeemCode.trim().toUpperCase();
     if (clean.isEmpty) {
       return (ok: false, message: 'Enter a customer code.', card: null);
     }
 
-    final cards = await loadCards();
+    final ref = now ?? DateTime.now();
+    final cards = await loadCards(now: ref);
     final idx = cards.indexWhere(
       (c) =>
           c.venueId == venueId &&
@@ -413,12 +457,23 @@ class LoyaltyEngineService {
     if (idx == -1) {
       return (
         ok: false,
-        message: 'Invalid or already redeemed code "$clean".',
+        message: 'Invalid, expired, or already redeemed code "$clean".',
         card: null,
       );
     }
 
     final existing = cards[idx];
+    if (existing.isOfferExpired(ref)) {
+      final cleared = existing.copyWith(clearActiveOffer: true);
+      final nextCards = List<CustomerLoyaltyCard>.from(cards)..[idx] = cleared;
+      await saveCards(nextCards);
+      await _syncCardToCloud(cleared);
+      return (
+        ok: false,
+        message: 'Code "$clean" has expired.',
+        card: cleared,
+      );
+    }
     final venues = await loadVenues();
     final venue = venues.where((v) => v.id == venueId).firstOrNull;
     final req = venue?.stampsRequired ?? 5;
@@ -428,6 +483,7 @@ class LoyaltyEngineService {
     var clearOffer = true;
     String? nextCode;
     String? nextOfferLabel;
+    DateTime? nextOfferExpiresAt;
     var nextIsStampReward = false;
 
     if (existing.isStampReward) {
@@ -436,6 +492,7 @@ class LoyaltyEngineService {
         clearOffer = false;
         nextCode = _randomCode('RWD', length: 4);
         nextOfferLabel = venue.rewardTitle;
+        nextOfferExpiresAt = existing.cycleExpiresAt;
         nextIsStampReward = true;
       }
     }
@@ -445,6 +502,7 @@ class LoyaltyEngineService {
       clearActiveOffer: clearOffer,
       activeRedeemCode: nextCode,
       activeOfferLabel: nextOfferLabel,
+      offerExpiresAt: nextOfferExpiresAt,
       isStampReward: nextIsStampReward,
       redeemedCount: existing.redeemedCount + 1,
     );
@@ -482,6 +540,7 @@ class LoyaltyEngineService {
           c.copyWith(
             activeRedeemCode: _randomCode('WB', length: 4),
             activeOfferLabel: venue.winBackOffer,
+            offerExpiresAt: ref.add(const Duration(days: 7)),
             isStampReward: false,
           ),
         );
@@ -529,6 +588,7 @@ class LoyaltyEngineService {
           c.copyWith(
             activeRedeemCode: _randomCode('SH', length: 4),
             activeOfferLabel: cleanOffer,
+            offerExpiresAt: ref.add(const Duration(days: 7)),
             isStampReward: false,
           ),
         );
@@ -580,6 +640,46 @@ class LoyaltyEngineService {
       estimatedRecoveredInr: totalRedemptions * venue.avgTicketInr,
       inactiveCount: inactiveCount,
       atRiskInr: inactiveCount * venue.avgTicketInr,
+    );
+  }
+
+  /// Admin-only: fetches all venues & customer cards across Cloud Firestore,
+  /// merged with local data.
+  Future<({List<BusinessVenue> venues, List<CustomerLoyaltyCard> cards})>
+      fetchAllForAdmin() async {
+    final venuesMap = <String, BusinessVenue>{
+      for (final v in await loadVenues()) v.id: v,
+    };
+    final cardsMap = <String, CustomerLoyaltyCard>{
+      for (final c in await loadCards()) c.id: c,
+    };
+    try {
+      if (await FirestoreSyncService.instance.isEnabled() &&
+          await FirestoreSyncService.instance.initialize()) {
+        final vSnap = await FirebaseFirestore.instance
+            .collection('loyalty_venues')
+            .get()
+            .timeout(const Duration(seconds: 6));
+        for (final vDoc in vSnap.docs) {
+          final v = BusinessVenue.fromJson(vDoc.data());
+          venuesMap[v.id] = v;
+          final cSnap = await vDoc.reference
+              .collection('cards')
+              .get()
+              .timeout(const Duration(seconds: 6));
+          for (final cDoc in cSnap.docs) {
+            final c = CustomerLoyaltyCard.fromJson(cDoc.data());
+            final local = cardsMap[c.id];
+            if (local == null || c.totalVisits >= local.totalVisits) {
+              cardsMap[c.id] = c;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+    return (
+      venues: venuesMap.values.toList(),
+      cards: cardsMap.values.toList(),
     );
   }
 

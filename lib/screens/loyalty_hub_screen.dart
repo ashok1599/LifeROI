@@ -6,6 +6,7 @@ import 'package:qr_flutter/qr_flutter.dart';
 import '../models/loyalty_models.dart';
 import '../providers/loyalty_provider.dart';
 import '../services/loyalty_engine_service.dart';
+import 'admin_console_screen.dart';
 
 /// TimeLine — Simplified, Commercially Viable Merchant Loyalty App:
 /// 1. Counter Tab: Show Counter QR, Redeem Code, ROI Proof (Recovered vs ₹999/mo)
@@ -84,6 +85,17 @@ class _LoyaltyHubScreenState extends State<LoyaltyHubScreen> {
                     }
                   },
                 ),
+              IconButton(
+                tooltip: 'Sync Cloud',
+                icon: const Icon(Icons.sync_rounded, size: 20),
+                onPressed: () async {
+                  await provider.syncCloudCounters();
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Synced latest check-ins')),
+                  );
+                },
+              ),
               IconButton(
                 tooltip: 'Settings',
                 icon: const Icon(Icons.settings_outlined, size: 20),
@@ -301,19 +313,36 @@ class _CounterTabState extends State<_CounterTab> {
                   ],
                 ),
                 const SizedBox(height: 14),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    onPressed: () => showDialog<void>(
-                      context: context,
-                      builder: (_) => _CounterQrDialog(
-                        venue: activeVenue,
-                        botWhatsAppNumber: widget.provider.botWhatsAppNumber,
+                Row(
+                  children: [
+                    Expanded(
+                      child: FilledButton.icon(
+                        onPressed: () => showDialog<void>(
+                          context: context,
+                          builder: (_) => _CounterQrDialog(
+                            venue: activeVenue,
+                            botWhatsAppNumber:
+                                widget.provider.botWhatsAppNumber,
+                            onLogStamp: () => _showQuickCheckInDialog(
+                              context,
+                              activeVenue,
+                            ),
+                          ),
+                        ),
+                        icon: const Icon(Icons.qr_code_2_rounded),
+                        label: const Text('Counter QR'),
                       ),
                     ),
-                    icon: const Icon(Icons.qr_code_2_rounded),
-                    label: const Text('Show Counter QR'),
-                  ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: () =>
+                            _showQuickCheckInDialog(context, activeVenue),
+                        icon: const Icon(Icons.add_task_rounded),
+                        label: const Text('+1 Stamp'),
+                      ),
+                    ),
+                  ],
                 ),
               ],
             ),
@@ -329,6 +358,11 @@ class _CounterTabState extends State<_CounterTab> {
                 const Text(
                   'Redeem Customer Code',
                   style: TextStyle(fontWeight: FontWeight.w800, fontSize: 14),
+                ),
+                const SizedBox(height: 2),
+                const Text(
+                  '1-time use · Stamp rewards valid 3 months, Win-back offers 7 days',
+                  style: TextStyle(fontSize: 11, color: Colors.white54),
                 ),
                 const SizedBox(height: 8),
                 Row(
@@ -444,8 +478,100 @@ class _CounterTabState extends State<_CounterTab> {
             ),
           ),
         ],
+        const SizedBox(height: 12),
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Simple Rules',
+                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  '• Check-in: Customer scans Counter QR → sends WhatsApp (or tap +1 Stamp).\n'
+                  '• Stamp Reward (RWD-XXXX): 1-time use, valid 3 months from 1st scan.\n'
+                  '• Win-Back / Blast (WB-XXXX / SH-XXXX): 1-time use, valid 7 days.\n'
+                  '• Extra stamps: ${activeVenue.rolloverExtraStamps ? 'Roll over to next reward' : 'Cap at ${activeVenue.stampsRequired} until redeemed'}.',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: Colors.white70,
+                    height: 1.45,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ],
     );
+  }
+
+  Future<void> _showQuickCheckInDialog(
+    BuildContext context,
+    BusinessVenue venue,
+  ) async {
+    final phoneCtrl = TextEditingController();
+    final nameCtrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Log Customer Check-In'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text(
+              'Enter the customer phone from their WhatsApp message (or walk-in) to add +1 stamp.',
+              style: TextStyle(fontSize: 12, color: Colors.white70),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: phoneCtrl,
+              keyboardType: TextInputType.phone,
+              decoration: const InputDecoration(
+                labelText: 'Customer Phone *',
+                hintText: '9876543210',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: nameCtrl,
+              textCapitalization: TextCapitalization.words,
+              decoration: const InputDecoration(
+                labelText: 'Customer Name (optional)',
+                hintText: 'e.g. Aarav',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () async {
+              final res = await widget.provider.checkIn(
+                venueCode: venue.code,
+                customerPhone: phoneCtrl.text,
+                customerName: nameCtrl.text,
+              );
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx);
+              if (!context.mounted) return;
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(content: Text(res.message)),
+              );
+            },
+            child: const Text('Add Stamp'),
+          ),
+        ],
+      ),
+    );
+    phoneCtrl.dispose();
+    nameCtrl.dispose();
   }
 
   Future<void> _showCreateVenueDialog(BuildContext context) async {
@@ -962,6 +1088,23 @@ class _SettingsScreen extends StatelessWidget {
                 const Divider(height: 1, color: Colors.white10),
                 ListTile(
                   leading: const Icon(
+                    Icons.admin_panel_settings_outlined,
+                    color: Color(0xFF10B981),
+                  ),
+                  title: const Text('Platform Admin'),
+                  subtitle: const Text(
+                    'All merchants & customer visit timelines',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => const AdminConsoleScreen(),
+                    ),
+                  ),
+                ),
+                const Divider(height: 1, color: Colors.white10),
+                ListTile(
+                  leading: const Icon(
                     Icons.delete_outline_rounded,
                     color: Colors.redAccent,
                   ),
@@ -1173,10 +1316,12 @@ Future<void> _showUnlockPinDialog(
 class _CounterQrDialog extends StatefulWidget {
   final BusinessVenue venue;
   final String botWhatsAppNumber;
+  final VoidCallback? onLogStamp;
 
   const _CounterQrDialog({
     required this.venue,
     this.botWhatsAppNumber = '',
+    this.onLogStamp,
   });
 
   @override
@@ -1244,15 +1389,25 @@ class _CounterQrDialogState extends State<_CounterQrDialog> {
               ),
             ),
             const SizedBox(height: 6),
-            const Text(
-              'Customer scans with camera → opens WhatsApp → taps Send',
+            Text(
+              widget.botWhatsAppNumber.trim().isNotEmpty
+                  ? 'Bot auto-sync active — stamps appear automatically after customer sends.'
+                  : 'Personal WhatsApp mode — after seeing their message, tap +1 Stamp.',
               textAlign: TextAlign.center,
-              style: TextStyle(fontSize: 11, color: Colors.white54),
+              style: const TextStyle(fontSize: 11, color: Colors.white54),
             ),
           ],
         ),
       ),
       actions: [
+        if (widget.onLogStamp != null)
+          TextButton(
+            onPressed: () {
+              Navigator.pop(context);
+              widget.onLogStamp!();
+            },
+            child: const Text('+1 Stamp'),
+          ),
         TextButton(
           onPressed: () {
             Clipboard.setData(ClipboardData(text: uri.toString()));
