@@ -322,6 +322,21 @@ class LoyaltyEngineService {
     return Uri.https('wa.me', path, {'text': msg});
   }
 
+  /// Builds a WhatsApp confirmation message for a cashier to send after `+1 Stamp`.
+  static String buildStampConfirmationMessage(
+    BusinessVenue venue,
+    CustomerLoyaltyCard card,
+  ) {
+    if (card.hasActiveOffer) {
+      return '🎉 Congrats ${card.customerName}! You unlocked *${card.activeOfferLabel}* at ${venue.name}!\n'
+          'Show counter code: *${card.activeRedeemCode}* (valid 3 months).';
+    }
+    final remaining = math.max(0, venue.stampsRequired - card.stampsCount);
+    final stepWord = remaining == 1 ? 'step' : 'steps';
+    return '✅ Stamped at ${venue.name}! You now have *${card.stampsCount}/${venue.stampsRequired}* stamps'
+        ' ($remaining $stepWord away from ${venue.rewardTitle}).';
+  }
+
   Future<void> deleteVenue(String venueId) async {
     final venues = await loadVenues();
     await saveVenues(venues.where((v) => v.id != venueId).toList());
@@ -430,9 +445,11 @@ class LoyaltyEngineService {
     }
     await _syncCardToCloud(updated);
 
+    final stepsLeft = math.max(0, venue.stampsRequired - updated.stampsCount);
+    final stepWord = stepsLeft == 1 ? 'step' : 'steps';
     final msg = updated.hasActiveOffer
         ? 'Stamped! Reward unlocked: ${updated.activeOfferLabel} (${updated.activeRedeemCode})'
-        : 'Stamped at ${venue.name} (${updated.stampsCount}/${venue.stampsRequired})';
+        : 'Stamped at ${venue.name}! $stepsLeft $stepWord away from ${venue.rewardTitle} (${updated.stampsCount}/${venue.stampsRequired})';
     return (ok: true, message: msg, card: updated);
   }
 

@@ -362,4 +362,40 @@ void main() {
     );
     expect(res.ok, isFalse);
   });
+
+  test('buildStampConfirmationMessage formats stamp progress and reward unlock', () {
+    final venue = BusinessVenue(
+      id: 'v_msg',
+      name: 'Filter Spot',
+      category: 'Café',
+      code: 'VEN-111222',
+      stampsRequired: 5,
+      rewardTitle: 'Free Filter Coffee',
+      createdAt: DateTime(2026, 12, 1),
+    );
+    final inProgress = CustomerLoyaltyCard(
+      id: 'c1',
+      venueId: venue.id,
+      venueName: venue.name,
+      venueCode: venue.code,
+      customerPhone: '9876543210',
+      customerName: 'Riya',
+      stampsCount: 3,
+      totalVisits: 3,
+      lastVisitAt: DateTime(2026, 12, 10),
+    );
+    final msg1 = LoyaltyEngineService.buildStampConfirmationMessage(venue, inProgress);
+    expect(msg1, contains('3/5'));
+    expect(msg1, contains('2 steps away from Free Filter Coffee'));
+
+    final unlocked = inProgress.copyWith(
+      stampsCount: 5,
+      activeRedeemCode: 'RWD-9988',
+      activeOfferLabel: 'Free Filter Coffee',
+      isStampReward: true,
+    );
+    final msg2 = LoyaltyEngineService.buildStampConfirmationMessage(venue, unlocked);
+    expect(msg2, contains('RWD-9988'));
+    expect(msg2, contains('Free Filter Coffee'));
+  });
 }

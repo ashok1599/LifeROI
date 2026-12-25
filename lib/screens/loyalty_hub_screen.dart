@@ -561,8 +561,19 @@ class _CounterTabState extends State<_CounterTab> {
               if (!ctx.mounted) return;
               Navigator.pop(ctx);
               if (!context.mounted) return;
+              final card = res.card;
               ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(res.message)),
+                SnackBar(
+                  duration: const Duration(seconds: 6),
+                  content: Text(res.message),
+                  action: (res.ok && card != null)
+                      ? SnackBarAction(
+                          label: 'Send WhatsApp',
+                          onPressed: () =>
+                              _sendStampWhatsAppReply(context, venue, card),
+                        )
+                      : null,
+                ),
               );
             },
             child: const Text('Add Stamp'),
@@ -572,6 +583,31 @@ class _CounterTabState extends State<_CounterTab> {
     );
     phoneCtrl.dispose();
     nameCtrl.dispose();
+  }
+
+  Future<void> _sendStampWhatsAppReply(
+    BuildContext context,
+    BusinessVenue venue,
+    CustomerLoyaltyCard card,
+  ) async {
+    final digits = card.customerPhone.replaceAll(RegExp(r'[^0-9]'), '');
+    final phone = digits.length == 10 ? '91$digits' : digits;
+    final msg = LoyaltyEngineService.buildStampConfirmationMessage(venue, card);
+    final uri = Uri.https('wa.me', '/$phone', {'text': msg});
+    var launched = false;
+    try {
+      launched = await const MethodChannel('com.liferoi.app/launcher')
+              .invokeMethod<bool>('openUrl', {'url': uri.toString()}) ??
+          false;
+    } catch (_) {}
+    if (!launched && context.mounted) {
+      await Clipboard.setData(ClipboardData(text: msg));
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Copied stamp message to clipboard')),
+        );
+      }
+    }
   }
 
   Future<void> _showCreateVenueDialog(BuildContext context) async {
@@ -887,6 +923,14 @@ class _CustomersTab extends StatelessWidget {
               builder: (context) {
                 final daysAgo = now.difference(c.lastVisitAt).inDays;
                 final isInactive = daysAgo >= venue.winBackDays;
+                final stepsLeft = (venue.stampsRequired - c.stampsCount)
+                    .clamp(0, venue.stampsRequired);
+                final stepText =
+                    '$stepsLeft ${stepsLeft == 1 ? 'step' : 'steps'} away';
+                final visitedText = daysAgo == 0 ? 'today' : '${daysAgo}d ago';
+                final statusText = c.hasActiveOffer
+                    ? 'Offer ready (${c.activeRedeemCode}) · $visitedText'
+                    : '${c.stampsCount}/${venue.stampsRequired} · $stepText · $visitedText';
                 return Card(
                   margin: const EdgeInsets.only(bottom: 8),
                   child: ListTile(
@@ -908,7 +952,7 @@ class _CustomersTab extends StatelessWidget {
                       ),
                     ),
                     subtitle: Text(
-                      '${c.stampsCount}/${venue.stampsRequired} stamps · ${daysAgo == 0 ? 'today' : '${daysAgo}d ago'}${c.hasActiveOffer ? ' · ${c.activeRedeemCode}' : ''}',
+                      statusText,
                       style: const TextStyle(fontSize: 12),
                     ),
                     trailing: Row(

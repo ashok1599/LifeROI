@@ -245,9 +245,11 @@ exports.whatsappWebhook = onRequest(async (req, res) => {
       updatedAt: nowIso,
     });
 
+    const stepsLeft = Math.max(0, stampsRequired - nextStamps);
+    const stepWord = stepsLeft === 1 ? 'step' : 'steps';
     const baseReply = activeRedeemCode
       ? `🎉 Reward unlocked at ${venue.name}: ${activeOfferLabel}!\nShow counter code: *${activeRedeemCode}*`
-      : `✅ Stamped at ${venue.name}! (${nextStamps}/${stampsRequired} stamps — ${stampsRequired - nextStamps} more for ${rewardTitle})`;
+      : `✅ Stamped at ${venue.name}! (${nextStamps}/${stampsRequired} stamps — ${stepsLeft} ${stepWord} away from ${rewardTitle})`;
 
     const reviewPrompt =
       totalVisits >= 2

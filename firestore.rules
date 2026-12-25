@@ -1,0 +1,41 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isPlatformAdmin() {
+      return isSignedIn()
+        && request.auth.token.email == 'ashokkumar1599@gmail.com';
+    }
+
+    // Store venues, customer stamp cards, and feedback alerts.
+    // Unauthenticated public reads/writes are blocked; Cloud Functions (Admin SDK)
+    // bypass rules for WhatsApp webhook updates.
+    match /loyalty_venues/{venueId} {
+      allow get, list, create, update: if isSignedIn();
+      allow delete: if isPlatformAdmin();
+
+      match /cards/{cardId} {
+        allow get, list, create, update: if isSignedIn();
+        allow delete: if isPlatformAdmin();
+      }
+
+      match /alerts/{alertId} {
+        allow get, list, create, update: if isSignedIn();
+        allow delete: if isPlatformAdmin();
+      }
+    }
+
+    // Internal WhatsApp webhook session state: Platform Admin / Cloud Functions only.
+    match /whatsapp_sessions/{phone} {
+      allow read, write: if isPlatformAdmin();
+    }
+
+    // Deny everything else by default.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
